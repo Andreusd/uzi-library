@@ -96,4 +96,29 @@ describe('epub.js Defensive Polyfills', () => {
     expect(section.hooks).toBeDefined();
     expect(typeof section.hooks.content.trigger).toBe('function');
   });
+
+  it('prevents premature chapter skipping when remaining scrollWidth has subpixel discrepancy', () => {
+    applyEpubPolyfills();
+    const DefaultViewManager = ePub.Rendition.prototype.requireManager.call({}, 'default');
+
+    const nextSectionMock = vi.fn().mockReturnValue('NEXT_CHAPTER');
+    const scrollByMock = vi.fn();
+
+    const mockManager = {
+      views: [{ section: { next: nextSectionMock, prev: vi.fn() } }],
+      isPaginated: true,
+      settings: { axis: 'horizontal', direction: 'ltr' },
+      layout: { delta: 380 },
+      // 3 pages: 0, 380, 760. Currently on page 2 (scrollLeft: 380).
+      // Total scrollWidth has subpixel discrepancy: 1139.6 instead of 1140.
+      container: { scrollLeft: 380, offsetWidth: 380, scrollWidth: 1139.6 },
+      scrollBy: scrollByMock,
+    };
+
+    DefaultViewManager.prototype.next.call(mockManager);
+
+    // Should scroll forward by delta to show the final page (end of chapter) instead of jumping to the next chapter!
+    expect(scrollByMock).toHaveBeenCalledWith(380, 0, true);
+    expect(nextSectionMock).not.toHaveBeenCalled();
+  });
 });

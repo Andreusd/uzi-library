@@ -97,6 +97,58 @@ export function applyEpubPolyfills() {
       spProto._destroyPatched = true;
     }
   }
+
+  // 5. DefaultViewManager: Fix subpixel truncation skipping the last page / end of chapter
+  // In epub.js paginated horizontal mode, DefaultViewManager calculates:
+  // left = this.container.scrollLeft + this.container.offsetWidth + this.layout.delta;
+  // if (left <= this.container.scrollWidth) this.scrollBy(this.layout.delta, 0, true);
+  // else next = this.views.last().section.next();
+  // Due to fractional pixel rendering (e.g. 100% width, font metrics, subpixel scrollWidth/offsetWidth),
+  // on the second-to-last page `left` often exceeds `scrollWidth` by a fraction of a pixel (e.g. 1140.2 vs 1140),
+  // causing epub.js to prematurely skip the final page and jump directly to the next chapter.
+  if (ePub && ePub.Rendition && ePub.Rendition.prototype && typeof ePub.Rendition.prototype.requireManager === 'function') {
+    try {
+      const DefaultViewManager = ePub.Rendition.prototype.requireManager.call({}, 'default');
+      if (DefaultViewManager && DefaultViewManager.prototype && !DefaultViewManager.prototype._boundaryPaginationPatched) {
+        const origNext = DefaultViewManager.prototype.next;
+        DefaultViewManager.prototype.next = function () {
+          const dir = this.settings?.direction;
+          if (this.views?.length && this.isPaginated && this.settings?.axis === 'horizontal' && (!dir || dir === 'ltr') && this.container) {
+            this.scrollLeft = this.container.scrollLeft;
+            const delta = this.layout?.delta || this.container.offsetWidth;
+            const remainingScroll = (this.container.scrollWidth || 0) - (this.container.scrollLeft + this.container.offsetWidth);
+            const tolerance = Math.min(20, Math.max(3, delta * 0.15));
+
+            // If there is still unread content beyond tolerance, scroll forward by delta
+            if (remainingScroll > tolerance) {
+              this.scrollBy(delta, 0, true);
+              return;
+            }
+          }
+          return origNext.apply(this, arguments);
+        };
+
+        const origPrev = DefaultViewManager.prototype.prev;
+        DefaultViewManager.prototype.prev = function () {
+          const dir = this.settings?.direction;
+          if (this.views?.length && this.isPaginated && this.settings?.axis === 'horizontal' && (!dir || dir === 'ltr') && this.container) {
+            this.scrollLeft = this.container.scrollLeft;
+            const delta = this.layout?.delta || this.container.offsetWidth;
+            const tolerance = Math.min(20, Math.max(3, delta * 0.15));
+
+            // If we are not yet at the very beginning of the section, scroll back by delta
+            if (this.container.scrollLeft > tolerance) {
+              this.scrollBy(-delta, 0, true);
+              return;
+            }
+          }
+          return origPrev.apply(this, arguments);
+        };
+
+        DefaultViewManager.prototype._boundaryPaginationPatched = true;
+      }
+    } catch {}
+  }
 }
 
 // Auto-apply on import
