@@ -740,6 +740,34 @@ describe('EPUB Chapter Scroll Mode', () => {
       expect(screen.getByText(/Up\/Down Page Flip/i)).toBeInTheDocument();
     });
 
+    it('hides Dual Page mode option on mobile viewports (<640px)', () => {
+      const origInnerWidth = window.innerWidth;
+      window.innerWidth = 375; // Mobile screen
+
+      render(
+        <I18nProvider>
+          <ReaderSettingsPopover
+            isOpen={true}
+            onClose={() => {}}
+            epubReadingMode="single"
+            changeEpubReadingMode={vi.fn()}
+            toggleDualPage={vi.fn()}
+          />
+        </I18nProvider>
+      );
+
+      const select = screen.getByRole('combobox', { name: /Reading Mode|Modo de Leitura/i });
+      const options = Array.from(select.querySelectorAll('option')).map((o) => o.value);
+      expect(options).not.toContain('dual');
+      expect(options).toContain('single');
+      expect(options).toContain('chapterScroll');
+
+      // Also verify PDF Dual Page toggle is hidden
+      expect(screen.queryByText(/Dual Page Mode|Modo de Página Dupla/i)).not.toBeInTheDocument();
+
+      window.innerWidth = origInnerWidth;
+    });
+
     it('shows Single Page Mode in ReaderSettingsPopover in legacy fallback when chapter scroll mode is disabled', () => {
       const toggleSinglePage = vi.fn();
 

@@ -140,6 +140,10 @@ export default function ReaderSettingsPopover({
     ? 'text-[#7c6a53] hover:text-[#292014] hover:bg-[#efe0c2]'
     : 'text-neutral-500 hover:text-neutral-800 hover:bg-neutral-100';
 
+  // On mobile screens (<640px / sm), dual page mode is physically rendered as single page,
+  // so dual page option is hidden to avoid redundant / ineffective options.
+  const isMobileScreen = typeof window !== 'undefined' && window.innerWidth < 640;
+
   return (
     <>
       <div
@@ -339,12 +343,14 @@ export default function ReaderSettingsPopover({
                   }`}
                   aria-label={t('readingMode') || 'Reading Mode'}
                 >
-                  <option
-                    value="dual"
-                    className={isDark ? 'bg-neutral-900 text-neutral-100' : isSepia ? 'bg-[#fbf0d9] text-[#292014]' : 'bg-white text-neutral-800'}
-                  >
-                    {t('readingModeDual') || 'Dual Page'}
-                  </option>
+                  {!isMobileScreen && (
+                    <option
+                      value="dual"
+                      className={isDark ? 'bg-neutral-900 text-neutral-100' : isSepia ? 'bg-[#fbf0d9] text-[#292014]' : 'bg-white text-neutral-800'}
+                    >
+                      {t('readingModeDual') || 'Dual Page'}
+                    </option>
+                  )}
                   <option
                     value="single"
                     className={isDark ? 'bg-neutral-900 text-neutral-100' : isSepia ? 'bg-[#fbf0d9] text-[#292014]' : 'bg-white text-neutral-800'}
@@ -515,8 +521,8 @@ export default function ReaderSettingsPopover({
             />
           )}
 
-          {/* Dual Page Mode (PDF) */}
-          {toggleDualPage && (
+          {/* Dual Page Mode (PDF) - Hidden on mobile screens where display is strictly single page */}
+          {!isMobileScreen && toggleDualPage && (
             <ToggleItem
               title={t('dualPageSetting')}
               description={t('dualPageSettingDesc')}
@@ -527,7 +533,7 @@ export default function ReaderSettingsPopover({
           )}
 
           {/* Dual Cover Standalone (PDF) */}
-          {isDualPage && toggleDualCover && (
+          {!isMobileScreen && isDualPage && toggleDualCover && (
             <ToggleItem
               title={t('dualCoverStandalone')}
               description={t('dualCoverStandaloneDesc')}
