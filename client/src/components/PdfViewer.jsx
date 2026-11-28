@@ -8,6 +8,7 @@ import ReaderToolbar from './ReaderToolbar';
 import ReaderLayout from './ReaderLayout';
 import PdfDocumentStage from './PdfDocumentStage';
 import ReaderBackPill from './ReaderBackPill';
+import ChapterPagesLeftPill from './ChapterPagesLeftPill';
 import { PdfViewerContext } from '../contexts/pdfViewerContext';
 import { useZoomControls } from '../hooks/useZoomControls';
 import { usePageNavigation } from '../hooks/usePageNavigation';
@@ -187,6 +188,24 @@ export default function PdfViewer({
       const next = !prev;
       try {
         localStorage.setItem('reader_bottom_chapter_progress', String(next));
+      } catch {}
+      return next;
+    });
+  };
+
+  const [showPagesUntilNextChapter, setShowPagesUntilNextChapter] = useState(() => {
+    try {
+      return localStorage.getItem('reader_pages_until_chapter') === 'true';
+    } catch {
+      return false;
+    }
+  });
+
+  const togglePagesUntilNextChapter = () => {
+    setShowPagesUntilNextChapter(prev => {
+      const next = !prev;
+      try {
+        localStorage.setItem('reader_pages_until_chapter', String(next));
       } catch {}
       return next;
     });
@@ -805,6 +824,29 @@ export default function PdfViewer({
     return Math.min(100, Math.max(0, Math.round(((cur - startPage) / span) * 100)));
   }, [chapterPages, nav.currentPage, nav.spread.right, nav.isDualPage, nav.totalPages]);
 
+  const pdfPagesLeftInChapter = useMemo(() => {
+    if (!chapterPages || chapterPages.length === 0 || !nav.totalPages) return null;
+    const cur = nav.isDualPage && nav.spread.right ? nav.spread.right : nav.currentPage;
+
+    let currentIdx = -1;
+    for (let i = 0; i < chapterPages.length; i++) {
+      if (chapterPages[i].page <= cur) {
+        currentIdx = i;
+      } else {
+        break;
+      }
+    }
+
+    if (currentIdx === -1) {
+      const firstPage = chapterPages[0].page;
+      return Math.max(0, firstPage - cur);
+    }
+
+    const nextCh = chapterPages[currentIdx + 1];
+    const endPage = nextCh ? nextCh.page : nav.totalPages + 1;
+    return Math.max(0, endPage - 1 - cur);
+  }, [chapterPages, nav.currentPage, nav.spread.right, nav.isDualPage, nav.totalPages]);
+
   const isHeaderShowing = headerPinned || isHeaderVisible || readerSettingsOpen || annotations.commentsDrawerOpen || copilot.copilotDrawerOpen || outlineOpen || search.searchOpen;
 
   const pdfViewerContextValue = useMemo(() => ({
@@ -882,6 +924,8 @@ export default function PdfViewer({
       toggleBottomProgress={toggleBottomProgress}
       showChapterProgress={showChapterProgress}
       toggleChapterProgress={toggleChapterProgress}
+      showPagesUntilNextChapter={showPagesUntilNextChapter}
+      togglePagesUntilNextChapter={togglePagesUntilNextChapter}
       trackpadSwipeEnabled={trackpadSwipeEnabled}
       setTrackpadSwipeEnabled={setTrackpadSwipeEnabled}
       floatingButtonsEnabled={floatingButtonsEnabled}
@@ -990,6 +1034,14 @@ export default function PdfViewer({
       onDismiss={handleDismissBack}
       theme={invertColors ? 'dark' : 'light'}
     />
+    {showPagesUntilNextChapter && pdfPagesLeftInChapter !== null && (
+      <ChapterPagesLeftPill
+        pagesLeft={pdfPagesLeftInChapter}
+        showBottomBars={Boolean(showBottomProgress || (showChapterProgress && typeof chapterProgressPercent === 'number'))}
+        theme={invertColors ? 'dark' : 'light'}
+        t={t}
+      />
+    )}
     </>
   );
 }

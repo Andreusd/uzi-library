@@ -59,6 +59,8 @@ export default function EpubToolbar({
   toggleBottomProgress,
   showChapterProgress,
   toggleChapterProgress,
+  showPagesUntilNextChapter,
+  togglePagesUntilNextChapter,
   trackpadSwipeEnabled,
   toggleTrackpadSwipe,
   floatingButtonsEnabled,
@@ -434,6 +436,8 @@ export default function EpubToolbar({
             toggleBottomProgress={toggleBottomProgress}
             showChapterProgress={showChapterProgress}
             toggleChapterProgress={toggleChapterProgress}
+            showPagesUntilNextChapter={showPagesUntilNextChapter}
+            togglePagesUntilNextChapter={togglePagesUntilNextChapter}
             trackpadSwipeEnabled={trackpadSwipeEnabled}
             toggleTrackpadSwipe={toggleTrackpadSwipe}
             floatingButtonsEnabled={floatingButtonsEnabled}

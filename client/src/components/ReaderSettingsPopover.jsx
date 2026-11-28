@@ -67,6 +67,8 @@ export default function ReaderSettingsPopover({
   toggleBottomProgress,
   showChapterProgress,
   toggleChapterProgress,
+  showPagesUntilNextChapter,
+  togglePagesUntilNextChapter,
   trackpadSwipeEnabled,
   toggleTrackpadSwipe,
   floatingButtonsEnabled,
@@ -474,6 +476,17 @@ export default function ReaderSettingsPopover({
               description={t('chapterProgressBarDesc')}
               checked={showChapterProgress}
               onChange={toggleChapterProgress}
+              theme={resolvedTheme}
+            />
+          )}
+
+          {/* Pages Until Next Chapter (iBooks style indicator) */}
+          {togglePagesUntilNextChapter && (
+            <ToggleItem
+              title={t('pagesUntilNextChapter')}
+              description={t('pagesUntilNextChapterDesc')}
+              checked={showPagesUntilNextChapter}
+              onChange={togglePagesUntilNextChapter}
               theme={resolvedTheme}
             />
           )}

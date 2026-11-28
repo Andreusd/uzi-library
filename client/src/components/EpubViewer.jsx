@@ -12,6 +12,7 @@ import EpubReaderStage from './EpubReaderStage';
 import EpubChapterScrollbar from './EpubChapterScrollbar';
 import ReaderBackPill from './ReaderBackPill';
 import ReaderCloseConfirmation from './ReaderCloseConfirmation';
+import ChapterPagesLeftPill from './ChapterPagesLeftPill';
 import { useFullscreen } from '../hooks/useFullscreen';
 import { useEpubTheme } from '../hooks/useEpubTheme';
 import { useEpubSearch } from '../hooks/useEpubSearch';
@@ -110,7 +111,8 @@ export default function EpubViewer({
     cfi: initialCfi,
     percentage: Math.round(initialPercent),
     chapter: '',
-    chapterPercentage: 0
+    chapterPercentage: 0,
+    chapterPagesLeft: null,
   }));
 
   // Reading page information
@@ -1150,15 +1152,20 @@ export default function EpubViewer({
           const pct = getAccuratePercentage(location, cfi, curPage, totalPages);
 
           let chapterPct = 0;
+          let pagesLeft = null;
           if (location.start?.displayed && location.start.displayed.total > 0) {
-            chapterPct = Math.min(100, Math.max(0, Math.round((location.start.displayed.page / location.start.displayed.total) * 100)));
+            const curChPage = location.start.displayed.page || 1;
+            const totalChPages = location.start.displayed.total;
+            chapterPct = Math.min(100, Math.max(0, Math.round((curChPage / totalChPages) * 100)));
+            pagesLeft = Math.max(0, totalChPages - curChPage);
           }
 
           setLocationInfo({
             cfi: cfi,
             percentage: pct,
             chapter: chapterName,
-            chapterPercentage: chapterPct
+            chapterPercentage: chapterPct,
+            chapterPagesLeft: pagesLeft,
           });
 
           const totalSpine = epubBook.spine?.items?.length || 0;
@@ -1305,6 +1312,8 @@ export default function EpubViewer({
         toggleBottomProgress={navSystem.toggleBottomProgress}
         showChapterProgress={navSystem.showChapterProgress}
         toggleChapterProgress={navSystem.toggleChapterProgress}
+        showPagesUntilNextChapter={navSystem.showPagesUntilNextChapter}
+        togglePagesUntilNextChapter={navSystem.togglePagesUntilNextChapter}
         trackpadSwipeEnabled={navSystem.trackpadSwipeEnabled}
         toggleTrackpadSwipe={navSystem.toggleTrackpadSwipe}
         floatingButtonsEnabled={navSystem.floatingButtonsEnabled}
@@ -1474,6 +1483,16 @@ export default function EpubViewer({
         theme={themeSystem.theme}
         isHeaderShowing={navSystem.isHeaderShowing}
       />
+
+      {/* Pages left until next chapter pill (Apple Books / iBooks style) */}
+      {navSystem.showPagesUntilNextChapter && locationInfo.chapterPagesLeft !== null && (
+        <ChapterPagesLeftPill
+          pagesLeft={locationInfo.chapterPagesLeft}
+          showBottomBars={Boolean(navSystem.showBottomProgress || navSystem.showChapterProgress)}
+          theme={themeSystem.theme}
+          t={t}
+        />
+      )}
     </div>
   );
 }

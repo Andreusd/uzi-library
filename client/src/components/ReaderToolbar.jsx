@@ -60,6 +60,8 @@ export default function ReaderToolbar({
   toggleBottomProgress,
   showChapterProgress,
   toggleChapterProgress,
+  showPagesUntilNextChapter,
+  togglePagesUntilNextChapter,
   trackpadSwipeEnabled,
   setTrackpadSwipeEnabled,
   floatingButtonsEnabled,
@@ -361,6 +363,8 @@ export default function ReaderToolbar({
             toggleBottomProgress={toggleBottomProgress}
             showChapterProgress={showChapterProgress}
             toggleChapterProgress={toggleChapterProgress}
+            showPagesUntilNextChapter={showPagesUntilNextChapter}
+            togglePagesUntilNextChapter={togglePagesUntilNextChapter}
             trackpadSwipeEnabled={trackpadSwipeEnabled}
             toggleTrackpadSwipe={() => {
               setTrackpadSwipeEnabled((prev) => {

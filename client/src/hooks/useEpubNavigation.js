@@ -113,6 +113,24 @@ export function useEpubNavigation({
     });
   }, []);
 
+  const [showPagesUntilNextChapter, setShowPagesUntilNextChapter] = useState(() => {
+    try {
+      return localStorage.getItem('reader_pages_until_chapter') === 'true';
+    } catch {
+      return false;
+    }
+  });
+
+  const togglePagesUntilNextChapter = useCallback(() => {
+    setShowPagesUntilNextChapter(prev => {
+      const next = !prev;
+      try {
+        localStorage.setItem('reader_pages_until_chapter', String(next));
+      } catch {}
+      return next;
+    });
+  }, []);
+
   const [trackpadSwipeEnabled, setTrackpadSwipeEnabled] = useState(() => {
     try {
       return localStorage.getItem('reader_trackpad_swipe') !== 'false';
@@ -1465,6 +1483,8 @@ export function useEpubNavigation({
     toggleBottomProgress,
     showChapterProgress,
     toggleChapterProgress,
+    showPagesUntilNextChapter,
+    togglePagesUntilNextChapter,
     trackpadSwipeEnabled,
     toggleTrackpadSwipe,
     floatingButtonsEnabled,
