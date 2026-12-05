@@ -221,138 +221,113 @@ if HAS_DBUS:
     class DBusMenu(dbus.service.Object):
         """Implements com.canonical.dbusmenu D-Bus interface for top-panel dropdown."""
 
+        # Fixed, non-overlapping item IDs so GNOME AppIndicator never reuses a
+        # separator widget for a clickable item if optional rows are ever added.
+        ID_HEADER = 1
+        ID_HOST = 2
+        ID_SEP_TOP = 3
+        ID_OPEN_WEB = 4
+        ID_OPEN_FOLDER = 5
+        ID_SEP_MID = 6
+        ID_VIEW_LOGS = 7
+        ID_RESTART = 8
+        ID_STOP = 9
+
         def __init__(self, bus: dbus.Bus, object_path: str, app: "LinuxTrayApp"):
             super().__init__(bus, object_path)
             self.app = app
             self.revision = 1
-            self.callbacks: dict[int, Callable[[], None]] = {}
+            self.callbacks: dict[int, Callable[[], None]] = {
+                self.ID_OPEN_WEB: lambda: open_web_ui(f"http://localhost:{self.app.port}"),
+                self.ID_OPEN_FOLDER: open_library_folder,
+                self.ID_VIEW_LOGS: open_terminal_logs,
+                self.ID_RESTART: restart_service,
+                self.ID_STOP: stop_service,
+            }
 
-        @dbus.service.method("com.canonical.dbusmenu", in_signature="iias", out_signature="u(ia{sv}av)")
-        def GetLayout(self, parent_id: int, recursion_depth: int, property_names: list):
-            items = []
-            self.callbacks.clear()
-            item_id = 1
+        def _make_item_props(self, label: str, enabled: bool = True) -> dbus.Dictionary:
+            return dbus.Dictionary({
+                "type": dbus.String("standard", variant_level=1),
+                "label": dbus.String(label, variant_level=1),
+                "enabled": dbus.Boolean(enabled, variant_level=1),
+                "visible": dbus.Boolean(True, variant_level=1),
+            }, signature="sv")
 
-            empty_children = dbus.Array([], signature="v")
-            empty_props = dbus.Dictionary({}, signature="sv")
+        def _make_separator_props(self) -> dbus.Dictionary:
+            return dbus.Dictionary({
+                "type": dbus.String("separator", variant_level=1),
+                "label": dbus.String("", variant_level=1),
+                "visible": dbus.Boolean(True, variant_level=1),
+            }, signature="sv")
 
-            # 1. Header (Title)
+        def _build_menu_items(self) -> list[tuple[int, dbus.Dictionary]]:
             active = is_active(ACTIVITY_TIMEOUT_SECONDS)
             status_text = "Active" if active else "Idle"
             status_bullet = "🟢" if active else "⚪"
 
-            items.append((
-                dbus.Int32(item_id),
-                dbus.Dictionary({
-                    "label": dbus.String(f"📖 Uzi Library ({status_text})", variant_level=1),
-                    "enabled": dbus.Boolean(False, variant_level=1),
-                }, signature="sv"),
-                empty_children
-            ))
-            item_id += 1
+            return [
+                (self.ID_HEADER, self._make_item_props(f"📖 Uzi Library ({status_text})", enabled=False)),
+                (self.ID_HOST, self._make_item_props(f"    {status_bullet} http://localhost:{self.app.port}", enabled=False)),
+                (self.ID_SEP_TOP, self._make_separator_props()),
+                (self.ID_OPEN_WEB, self._make_item_props("🌐 Open Web UI (Browser)", enabled=True)),
+                (self.ID_OPEN_FOLDER, self._make_item_props("📁 Open Books Folder", enabled=True)),
+                (self.ID_SEP_MID, self._make_separator_props()),
+                (self.ID_VIEW_LOGS, self._make_item_props("📋 View Live Logs (Terminal)", enabled=True)),
+                (self.ID_RESTART, self._make_item_props("🔄 Restart Library Service", enabled=True)),
+                (self.ID_STOP, self._make_item_props("⏹️ Stop Library Service", enabled=True)),
+            ]
 
-            # 2. Host / Status
-            items.append((
-                dbus.Int32(item_id),
-                dbus.Dictionary({
-                    "label": dbus.String(f"    {status_bullet} http://localhost:{self.app.port}", variant_level=1),
-                    "enabled": dbus.Boolean(False, variant_level=1),
-                }, signature="sv"),
-                empty_children
-            ))
-            item_id += 1
+        @dbus.service.method("com.canonical.dbusmenu", in_signature="iias", out_signature="u(ia{sv}av)")
+        def GetLayout(self, parent_id: int, recursion_depth: int, property_names: list):
+            empty_children = dbus.Array([], signature="v")
+            menu_items = self._build_menu_items()
 
-            # Separator
-            items.append((
-                dbus.Int32(item_id),
-                dbus.Dictionary({"type": dbus.String("separator", variant_level=1)}, signature="sv"),
-                empty_children
-            ))
-            item_id += 1
+            if int(parent_id) != 0:
+                items_by_id = dict(menu_items)
+                props = items_by_id.get(int(parent_id), dbus.Dictionary({}, signature="sv"))
+                return (dbus.UInt32(self.revision), (dbus.Int32(parent_id), props, empty_children))
 
-            # 3. Open Web UI Action
-            web_id = item_id
-            self.callbacks[web_id] = lambda: open_web_ui(f"http://localhost:{self.app.port}")
-            items.append((
-                dbus.Int32(item_id),
-                dbus.Dictionary({
-                    "label": dbus.String("🌐 Open Web UI (Browser)", variant_level=1),
-                    "enabled": dbus.Boolean(True, variant_level=1),
-                }, signature="sv"),
-                empty_children
-            ))
-            item_id += 1
-
-            # 4. Open Books Folder Action
-            folder_id = item_id
-            self.callbacks[folder_id] = open_library_folder
-            items.append((
-                dbus.Int32(item_id),
-                dbus.Dictionary({
-                    "label": dbus.String("📁 Open Books Folder", variant_level=1),
-                    "enabled": dbus.Boolean(True, variant_level=1),
-                }, signature="sv"),
-                empty_children
-            ))
-            item_id += 1
-
-            # Separator
-            items.append((
-                dbus.Int32(item_id),
-                dbus.Dictionary({"type": dbus.String("separator", variant_level=1)}, signature="sv"),
-                empty_children
-            ))
-            item_id += 1
-
-            # 5. View Logs Action
-            logs_id = item_id
-            self.callbacks[logs_id] = open_terminal_logs
-            items.append((
-                dbus.Int32(item_id),
-                dbus.Dictionary({
-                    "label": dbus.String("📋 View Live Logs (Terminal)", variant_level=1),
-                    "enabled": dbus.Boolean(True, variant_level=1),
-                }, signature="sv"),
-                empty_children
-            ))
-            item_id += 1
-
-            # 6. Restart Service Action
-            restart_id = item_id
-            self.callbacks[restart_id] = restart_service
-            items.append((
-                dbus.Int32(item_id),
-                dbus.Dictionary({
-                    "label": dbus.String("🔄 Restart Library Service", variant_level=1),
-                    "enabled": dbus.Boolean(True, variant_level=1),
-                }, signature="sv"),
-                empty_children
-            ))
-            item_id += 1
-
-            # 7. Stop Service Action
-            stop_id = item_id
-            self.callbacks[stop_id] = stop_service
-            items.append((
-                dbus.Int32(item_id),
-                dbus.Dictionary({
-                    "label": dbus.String("⏹️ Stop Library Service", variant_level=1),
-                    "enabled": dbus.Boolean(True, variant_level=1),
-                }, signature="sv"),
-                empty_children
-            ))
-            item_id += 1
-
-            root = (dbus.Int32(0), empty_props, dbus.Array(items, signature="(ia{sv}av)"))
+            children = [
+                (dbus.Int32(item_id), props, empty_children)
+                for item_id, props in menu_items
+            ]
+            root_props = dbus.Dictionary({
+                "children-display": dbus.String("submenu", variant_level=1),
+            }, signature="sv")
+            root = (dbus.Int32(0), root_props, dbus.Array(children, signature="(ia{sv}av)"))
             return (dbus.UInt32(self.revision), root)
 
         @dbus.service.method("com.canonical.dbusmenu", in_signature="aias", out_signature="a(ia{sv})")
         def GetGroupProperties(self, ids: list, property_names: list):
-            return []
+            items_by_id = dict(self._build_menu_items())
+            wanted_props = set(str(p) for p in property_names) if property_names else None
+            result = []
+            for raw_id in ids:
+                item_id = int(raw_id)
+                props = items_by_id.get(item_id)
+                if props is None:
+                    continue
+                if wanted_props is not None:
+                    filtered = dbus.Dictionary(
+                        {k: v for k, v in props.items() if str(k) in wanted_props},
+                        signature="sv",
+                    )
+                else:
+                    filtered = props
+                result.append((dbus.Int32(item_id), filtered))
+            return dbus.Array(result, signature="(ia{sv})")
 
         @dbus.service.method("com.canonical.dbusmenu", in_signature="is", out_signature="v")
         def GetProperty(self, id: int, name: str):
-            return ""
+            items_by_id = dict(self._build_menu_items())
+            props = items_by_id.get(int(id))
+            if props and str(name) in props:
+                return props[str(name)]
+            return dbus.String("")
+
+        @dbus.service.method("com.canonical.dbusmenu", in_signature="i", out_signature="b")
+        def AboutToShow(self, id: int):
+            return dbus.Boolean(False)
 
         @dbus.service.method("com.canonical.dbusmenu", in_signature="isvu", out_signature="")
         def Event(self, id: int, event_id: str, data: str, timestamp: int):
