@@ -53,9 +53,9 @@ Para configurar para bootar automaticamente junto com o sistema:
 * **Ações na Bandeja**: Abrir no navegador, abrir pasta de livros, ver logs em tempo real (`journalctl`), reiniciar ou parar o serviço.
 * **Comandos úteis**:
   ```bash
-  systemctl --user status uzi-library.service
-  systemctl --user restart uzi-library.service
-  systemctl --user stop uzi-library.service
+  systemctl --user status uzilibrary.service
+  systemctl --user restart uzilibrary.service
+  systemctl --user stop uzilibrary.service
   ```
 
 ### 🪟 Windows (Startup Shortcut & Tray)

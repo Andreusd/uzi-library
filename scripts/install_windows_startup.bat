@@ -25,7 +25,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command ^
   "$s.TargetPath = 'wscript.exe'; " ^
   "$s.Arguments = '\"%VBS_LAUNCHER%\" \"%BAT_LAUNCHER%\"'; " ^
   "$s.WorkingDirectory = '%ROOT_DIR%'; " ^
-  "$s.IconLocation = '%ROOT_DIR%\icons\uzi-library.ico, 0'; " ^
+  "$s.IconLocation = '%ROOT_DIR%\icons\uzilibrary.ico, 0'; " ^
   "$s.Description = 'Uzi Library Web Service & Tray Indicator'; " ^
   "$s.Save()"
 

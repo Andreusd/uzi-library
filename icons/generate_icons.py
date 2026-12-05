@@ -120,20 +120,20 @@ def main():
     ICONS_DIR.mkdir(parents=True, exist_ok=True)
 
     # 1. Standard 24x24 tray icon
-    draw_book_surface(24).write_to_png(str(ICONS_DIR / "uzi-library.png"))
+    draw_book_surface(24).write_to_png(str(ICONS_DIR / "uzilibrary.png"))
 
     # 2. Hi-DPI 48x48 icon
-    draw_book_surface(48).write_to_png(str(ICONS_DIR / "uzi-library-48.png"))
+    draw_book_surface(48).write_to_png(str(ICONS_DIR / "uzilibrary-48.png"))
 
     # 3. Active status icon (with green online indicator)
-    draw_book_surface(24, badge_color=(0.2, 0.85, 0.3, 1.0)).write_to_png(str(ICONS_DIR / "uzi-library-active.png"))
+    draw_book_surface(24, badge_color=(0.2, 0.85, 0.3, 1.0)).write_to_png(str(ICONS_DIR / "uzilibrary-active.png"))
 
     # 4. Monochrome symbolic icon
-    draw_book_surface(24, symbolic=True).write_to_png(str(ICONS_DIR / "uzi-library-symbolic.png"))
+    draw_book_surface(24, symbolic=True).write_to_png(str(ICONS_DIR / "uzilibrary-symbolic.png"))
 
     # 5. Windows multi-size ICO
-    img48 = Image.open(str(ICONS_DIR / "uzi-library-48.png"))
-    img48.save(str(ICONS_DIR / "uzi-library.ico"), format="ICO", sizes=[(16, 16), (24, 24), (32, 32), (48, 48)])
+    img48 = Image.open(str(ICONS_DIR / "uzilibrary-48.png"))
+    img48.save(str(ICONS_DIR / "uzilibrary.ico"), format="ICO", sizes=[(16, 16), (24, 24), (32, 32), (48, 48)])
 
     print(f"Successfully generated all Uzi Library icons in {ICONS_DIR}")
 

@@ -18,9 +18,9 @@ logger = logging.getLogger("uzi_library.tray")
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 ICONS_DIR = str(PROJECT_ROOT / "icons")
-ICON_PNG = PROJECT_ROOT / "icons" / "uzi-library.png"
-ICON_ICO = PROJECT_ROOT / "icons" / "uzi-library.ico"
-ICON_ACTIVE = PROJECT_ROOT / "icons" / "uzi-library-active.png"
+ICON_PNG = PROJECT_ROOT / "icons" / "uzilibrary.png"
+ICON_ICO = PROJECT_ROOT / "icons" / "uzilibrary.ico"
+ICON_ACTIVE = PROJECT_ROOT / "icons" / "uzilibrary-active.png"
 
 # Activity tracking (timeout: 2 minutes / 120 seconds)
 _LAST_ACTIVITY_TIME = 0.0
@@ -106,7 +106,7 @@ def open_library_folder():
 
 def open_terminal_logs():
     """Launch terminal emulator following journalctl logs on Linux."""
-    cmd = ["journalctl", "--user", "-u", "uzi-library.service", "-f"]
+    cmd = ["journalctl", "--user", "-u", "uzilibrary.service", "-f"]
     for term in ["ptyxis", "gnome-terminal", "konsole", "xterm", "alacritty", "kitty"]:
         if subprocess.run(["which", term], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
             if term in ("ptyxis", "gnome-terminal"):
@@ -121,13 +121,13 @@ def open_terminal_logs():
 def restart_service():
     """Restart background service."""
     if sys.platform.startswith("linux"):
-        subprocess.Popen(["systemctl", "--user", "restart", "uzi-library.service"])
+        subprocess.Popen(["systemctl", "--user", "restart", "uzilibrary.service"])
 
 
 def stop_service():
     """Stop background service."""
     if sys.platform.startswith("linux"):
-        subprocess.Popen(["systemctl", "--user", "stop", "uzi-library.service"])
+        subprocess.Popen(["systemctl", "--user", "stop", "uzilibrary.service"])
     else:
         sys.exit(0)
 
@@ -143,8 +143,8 @@ if HAS_DBUS:
         def __init__(self, bus: dbus.Bus, object_path: str, menu_path: str):
             super().__init__(bus, object_path)
             self.menu_path = menu_path
-            self.icon_name = "uzi-library"
-            self.title = "Uzi Library: Idle"
+            self.icon_name = "uzilibrary"
+            self.title = "UziLibrary: Idle"
             self.status = "Active"
 
         @dbus.service.method("org.freedesktop.DBus.Properties", in_signature="ss", out_signature="v")
@@ -152,7 +152,7 @@ if HAS_DBUS:
             if prop == "Category":
                 return "ApplicationStatus"
             elif prop == "Id":
-                return "uzi-library"
+                return "uzilibrary"
             elif prop == "Title":
                 return self.title
             elif prop == "Status":
@@ -171,7 +171,7 @@ if HAS_DBUS:
         def GetAll(self, interface: str):
             return {
                 "Category": "ApplicationStatus",
-                "Id": "uzi-library",
+                "Id": "uzilibrary",
                 "Title": self.title,
                 "Status": self.status,
                 "IconName": self.icon_name,
@@ -224,7 +224,7 @@ if HAS_DBUS:
         # Fixed, non-overlapping item IDs so GNOME AppIndicator never reuses a
         # separator widget for a clickable item if optional rows are ever added.
         ID_HEADER = 1
-        ID_HOST = 2
+        ID_STATUS = 2
         ID_SEP_TOP = 3
         ID_OPEN_WEB = 4
         ID_OPEN_FOLDER = 5
@@ -262,19 +262,19 @@ if HAS_DBUS:
 
         def _build_menu_items(self) -> list[tuple[int, dbus.Dictionary]]:
             active = is_active(ACTIVITY_TIMEOUT_SECONDS)
-            status_text = "Active" if active else "Idle"
-            status_bullet = "🟢" if active else "⚪"
+            status_bullet = "⚡" if active else "🟢"
+            status_text = "Online (Active)" if active else "Online (Idle)"
 
             return [
-                (self.ID_HEADER, self._make_item_props(f"📖 Uzi Library ({status_text})", enabled=False)),
-                (self.ID_HOST, self._make_item_props(f"    {status_bullet} http://localhost:{self.app.port}", enabled=False)),
+                (self.ID_HEADER, self._make_item_props("📖 UziLibrary - Personal Library", enabled=False)),
+                (self.ID_STATUS, self._make_item_props(f"    {status_bullet} Status: {status_text}", enabled=False)),
                 (self.ID_SEP_TOP, self._make_separator_props()),
                 (self.ID_OPEN_WEB, self._make_item_props("🌐 Open Web UI (Browser)", enabled=True)),
                 (self.ID_OPEN_FOLDER, self._make_item_props("📁 Open Books Folder", enabled=True)),
                 (self.ID_SEP_MID, self._make_separator_props()),
                 (self.ID_VIEW_LOGS, self._make_item_props("📋 View Live Logs (Terminal)", enabled=True)),
-                (self.ID_RESTART, self._make_item_props("🔄 Restart Library Service", enabled=True)),
-                (self.ID_STOP, self._make_item_props("⏹️ Stop Library Service", enabled=True)),
+                (self.ID_RESTART, self._make_item_props("🔄 Restart Service", enabled=True)),
+                (self.ID_STOP, self._make_item_props("⏹️ Stop Service", enabled=True)),
             ]
 
         @dbus.service.method("com.canonical.dbusmenu", in_signature="iias", out_signature="u(ia{sv}av)")
@@ -374,7 +374,7 @@ if HAS_DBUS:
                 try:
                     watcher = self.bus.get_object(watcher_name, "/StatusNotifierWatcher")
                     watcher.RegisterStatusNotifierItem("/StatusNotifierItem", dbus_interface=watcher_name)
-                    logger.info("Registered Uzi Library tray with %s", watcher_name)
+                    logger.info("Registered UziLibrary tray with %s", watcher_name)
                     return
                 except Exception:
                     pass
@@ -389,11 +389,11 @@ if HAS_DBUS:
             if active != self.is_active_state:
                 self.is_active_state = active
                 if active:
-                    icon = "uzi-library-active"
-                    title = "Uzi Library: Active"
+                    icon = "uzilibrary-active"
+                    title = "UziLibrary: Active"
                 else:
-                    icon = "uzi-library"
-                    title = "Uzi Library: Idle"
+                    icon = "uzilibrary"
+                    title = "UziLibrary: Idle"
                 self.sni.update_icon(icon, title)
                 self.menu.notify_update()
 
@@ -427,7 +427,7 @@ class WindowsTrayApp:
                 if self.icon:
                     try:
                         self.icon.icon = icon_active if active else icon_clean
-                        self.icon.title = f"Uzi Library: {'Active' if active else 'Idle'}"
+                        self.icon.title = f"UziLibrary: {'Active' if active else 'Idle'}"
                     except Exception as e:
                         logger.debug("Failed to update Windows tray icon: %s", e)
 
@@ -466,8 +466,8 @@ class WindowsTrayApp:
         monitor_thread.start()
 
         menu = pystray.Menu(
-            pystray.MenuItem("📖 Uzi Library", None, enabled=False),
-            pystray.MenuItem(f"    Local: http://localhost:{self.port}", None, enabled=False),
+            pystray.MenuItem("📖 UziLibrary", None, enabled=False),
+            pystray.MenuItem("    🟢 Status: Online", None, enabled=False),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("🌐 Open Web UI (Browser)", lambda: open_web_ui(f"http://localhost:{self.port}"), default=True),
             pystray.MenuItem("📁 Open Books Folder", open_library_folder),
@@ -475,7 +475,7 @@ class WindowsTrayApp:
             pystray.MenuItem("⏹️ Exit / Stop Service", self.stop),
         )
 
-        self.icon = pystray.Icon("uzi-library", icon_clean, "Uzi Library: Idle", menu)
+        self.icon = pystray.Icon("uzilibrary", icon_clean, "UziLibrary: Idle", menu)
         self.icon.run()
 
     def stop(self):

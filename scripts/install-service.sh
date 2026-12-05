@@ -7,31 +7,33 @@ SYSTEMD_USER_DIR="$HOME/.config/systemd/user"
 
 mkdir -p "$SYSTEMD_USER_DIR"
 
-# Clean up legacy book-library.service if exists
-if systemctl --user is-active --quiet book-library.service 2>/dev/null; then
-    echo "Parando servico legado book-library.service..."
-    systemctl --user stop book-library.service
-fi
-if systemctl --user is-enabled --quiet book-library.service 2>/dev/null; then
-    echo "Desativando servico legado book-library.service..."
-    systemctl --user disable book-library.service
-fi
-rm -f "$SYSTEMD_USER_DIR/book-library.service"
+# Clean up legacy services if they exist
+for legacy_svc in book-library.service uzi-library.service; do
+    if systemctl --user is-active --quiet "$legacy_svc" 2>/dev/null; then
+        echo "Parando servico legado $legacy_svc..."
+        systemctl --user stop "$legacy_svc"
+    fi
+    if systemctl --user is-enabled --quiet "$legacy_svc" 2>/dev/null; then
+        echo "Desativando servico legado $legacy_svc..."
+        systemctl --user disable "$legacy_svc"
+    fi
+    rm -f "$SYSTEMD_USER_DIR/$legacy_svc"
+done
 
-# Copy or link uzi-library.service
-cp "$SCRIPT_DIR/uzi-library.service" "$SYSTEMD_USER_DIR/uzi-library.service"
+# Copy uzilibrary.service
+cp "$SCRIPT_DIR/uzilibrary.service" "$SYSTEMD_USER_DIR/uzilibrary.service"
 
 echo "Recarregando daemon do systemd user..."
 systemctl --user daemon-reload
 
-echo "Habilitando uzi-library.service para iniciar com o computador..."
-systemctl --user enable uzi-library.service
+echo "Habilitando uzilibrary.service para iniciar com o computador..."
+systemctl --user enable uzilibrary.service
 
-echo "Iniciando uzi-library.service..."
-systemctl --user restart uzi-library.service
+echo "Iniciando uzilibrary.service..."
+systemctl --user restart uzilibrary.service
 
 echo "=========================================================="
 echo "  Uzi Library configurada com sucesso para boot no Linux!"
 echo "  Status:"
-systemctl --user status uzi-library.service --no-pager
+systemctl --user status uzilibrary.service --no-pager
 echo "=========================================================="
