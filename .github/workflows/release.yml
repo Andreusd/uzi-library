@@ -1,4 +1,4 @@
-name: Publish Release (APK & Windows Desktop)
+name: Publish Release (APK, Windows Desktop & Linux Server)
 
 on:
   push:
@@ -87,9 +87,43 @@ jobs:
           path: dist/UziLibrary.apk
           if-no-files-found: error
 
+  build-linux-server:
+    name: Build Linux Server Binary (x86_64)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run Rust parity tests
+        run: cargo test --locked
+
+      - name: Build uzilibrary (release)
+        run: cargo build --release --locked
+
+      - name: Stage Artifact
+        run: |
+          mkdir -p dist
+          cp target/release/uzilibrary dist/uzilibrary-linux-x86_64
+          chmod +x dist/uzilibrary-linux-x86_64
+          ls -lh dist/
+
+      - name: Upload Linux Server Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-server-binary
+          path: dist/uzilibrary-linux-x86_64
+          if-no-files-found: error
+
   publish-release:
     name: Publish GitHub Release
-    needs: [build-windows, build-android]
+    needs: [build-windows, build-android, build-linux-server]
     runs-on: ubuntu-latest
 
     steps:
@@ -106,6 +140,12 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: android-apk
+          path: release-assets
+
+      - name: Download Linux Server Binary
+        uses: actions/download-artifact@v4
+        with:
+          name: linux-server-binary
           path: release-assets
 
       - name: Verify Release Assets
@@ -130,5 +170,6 @@ jobs:
           files: |
             release-assets/UziLibrary.exe
             release-assets/UziLibrary.apk
+            release-assets/uzilibrary-linux-x86_64
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
