@@ -7,6 +7,14 @@ SYSTEMD_USER_DIR="$HOME/.config/systemd/user"
 
 mkdir -p "$SYSTEMD_USER_DIR"
 
+# Ensure libpdfium.so and Rust release binary exist
+chmod +x "$SCRIPT_DIR/ensure-pdfium.sh"
+"$SCRIPT_DIR/ensure-pdfium.sh"
+if [ ! -x "$REPO_DIR/target/release/uzilibrary" ]; then
+    echo "Compilando backend Rust (release)..."
+    (cd "$REPO_DIR" && cargo build --release)
+fi
+
 # Clean up legacy services if they exist
 for legacy_svc in book-library.service uzi-library.service; do
     if systemctl --user is-active --quiet "$legacy_svc" 2>/dev/null; then

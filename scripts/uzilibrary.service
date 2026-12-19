@@ -1,15 +1,15 @@
 [Unit]
 Description=Uzi Library Web Service & Tray Indicator
-After=network-online.target
+After=network-online.target graphical-session.target
 Wants=network-online.target
 
 [Service]
 Type=simple
 WorkingDirectory=%h/Documents/Projects/UziLibrary
-ExecStart=%h/Documents/Projects/UziLibrary/.venv/bin/python -m uvicorn server.main:app --host 0.0.0.0 --port 8000
+ExecStart=%h/Documents/Projects/UziLibrary/target/release/uzilibrary --host 0.0.0.0 --port 8000
 Restart=always
 RestartSec=5s
-Environment=PYTHONUNBUFFERED=1
+Environment=RUST_LOG=info
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 
 [Install]

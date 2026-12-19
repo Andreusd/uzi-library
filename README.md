@@ -32,7 +32,8 @@ run.bat
 
 ### Terminal
 ```bash
-python -m uvicorn server.main:app --host 0.0.0.0 --port 8000
+cargo build --release
+./target/release/uzilibrary --host 0.0.0.0 --port 8000
 ```
 Open your browser at:
 - **Local (this PC)**: **[http://localhost:8000](http://localhost:8000)**
@@ -131,7 +132,7 @@ export BOOK_LIBRARY_PATH="/path/to/your/books"
 
 ## 🛠️ Tech Stack
 
-* **Backend**: Python 3.10+, FastAPI, Uvicorn, SQLite, PyPDFium2, Pillow.
+* **Backend**: Rust (2024), Axum, Tokio, SQLite (`rusqlite`), PDFium (`pdfium-render`), Image/WebP, `zbus` (Linux native D-Bus tray).
 * **Frontend / Web**: React 19, Vite, Tailwind CSS v4, Lucide React, PDF.js, Epub.js.
 * **Desktop App (`.exe`)**: Tauri v2, Rust (2021), WebView2, micro-proxy local com cache de arquivos e offline embutido (`tiny_http`, `ureq`).
 * **Android App (`.apk`)**: Kotlin, Android SDK 34 (Android 14), AndroidX, Android WebView, suporte a display cutout (notch) e Adaptive Icons.

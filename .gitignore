@@ -44,3 +44,7 @@ dist-download/
 
 # Local SQLite databases
 *.db
+
+# Rust build artifacts
+/target/
+
