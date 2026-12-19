@@ -15,6 +15,9 @@ if [ ! -x "$REPO_DIR/target/release/uzilibrary" ]; then
     (cd "$REPO_DIR" && cargo build --release)
 fi
 
+mkdir -p "$HOME/.local/bin"
+install -m 755 "$REPO_DIR/target/release/uzilibrary" "$HOME/.local/bin/uzilibrary"
+
 # Clean up legacy services if they exist
 for legacy_svc in book-library.service uzi-library.service; do
     if systemctl --user is-active --quiet "$legacy_svc" 2>/dev/null; then
