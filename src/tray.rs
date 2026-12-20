@@ -12,7 +12,7 @@ mod linux {
     use std::sync::atomic::Ordering;
     use std::sync::{Arc, Mutex as StdMutex};
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
-    use tokio::sync::mpsc;
+    use tokio::sync::{mpsc, watch};
     use tracing::{debug, info, warn};
     use zbus::object_server::SignalEmitter;
     use zbus::zvariant::{OwnedObjectPath, OwnedValue, StructureBuilder, Value};
@@ -26,6 +26,7 @@ mod linux {
     const ID_SEP_TOP: i32 = 3;
     const ID_OPEN_FOLDER: i32 = 4;
     const ID_SEP_WEB: i32 = 5;
+    const ID_TOGGLE_WEB: i32 = 14;
     const ID_OPEN_WEB: i32 = 6;
     const ID_PAIR_PIN: i32 = 7;
     const ID_RESET_PIN: i32 = 8;
@@ -37,6 +38,7 @@ mod linux {
 
     #[derive(Clone)]
     enum TrayAction {
+        ToggleWeb,
         OpenWebUi,
         CopyPin,
         ResetPin,
@@ -62,6 +64,7 @@ mod linux {
         icons_dir: String,
         revision: u32,
         is_active: bool,
+        web_enabled: bool,
         pin: String,
         require_pin: bool,
         autostart_enabled: bool,
@@ -69,13 +72,14 @@ mod linux {
     }
 
     impl TrayShared {
-        fn new(icons_dir: String, require_pin: bool, pin: String) -> Self {
+        fn new(icons_dir: String, web_enabled: bool, require_pin: bool, pin: String) -> Self {
             let mut s = Self {
                 icon_name: "uzilibrary".to_string(),
                 title: "UziLibrary: Idle".to_string(),
                 icons_dir,
                 revision: 1,
                 is_active: false,
+                web_enabled,
                 pin,
                 require_pin,
                 autostart_enabled: is_linux_autostart_enabled(),
@@ -86,7 +90,9 @@ mod linux {
         }
 
         fn rebuild_menu(&mut self) {
-            let status_line = if self.is_active {
+            let status_line = if !self.web_enabled {
+                "    ⏸️ Status: Web UI Off"
+            } else if self.is_active {
                 "    ⚡ Status: Online (Active)"
             } else {
                 "    🟢 Status: Online (Idle)"
@@ -128,29 +134,38 @@ mod linux {
                     toggle_checked: None,
                 },
                 MenuItemSpec {
-                    id: ID_OPEN_WEB,
+                    id: ID_TOGGLE_WEB,
                     is_separator: false,
-                    label: "🌐 Open UziLibrary Web".into(),
+                    label: "🌐 Web Interface".into(),
                     enabled: true,
-                    toggle_checked: None,
+                    toggle_checked: Some(self.web_enabled),
                 },
             ];
 
-            if self.require_pin && !self.pin.is_empty() {
+            if self.web_enabled {
                 items.push(MenuItemSpec {
-                    id: ID_PAIR_PIN,
+                    id: ID_OPEN_WEB,
                     is_separator: false,
-                    label: format!("🔑 Pairing PIN: {} (Copy)", self.pin),
+                    label: "↗️ Open UziLibrary Web".into(),
                     enabled: true,
                     toggle_checked: None,
                 });
-                items.push(MenuItemSpec {
-                    id: ID_RESET_PIN,
-                    is_separator: false,
-                    label: "♻️ Reset Pairing PIN".into(),
-                    enabled: true,
-                    toggle_checked: None,
-                });
+                if self.require_pin && !self.pin.is_empty() {
+                    items.push(MenuItemSpec {
+                        id: ID_PAIR_PIN,
+                        is_separator: false,
+                        label: format!("🔑 Pairing PIN: {} (Copy)", self.pin),
+                        enabled: true,
+                        toggle_checked: None,
+                    });
+                    items.push(MenuItemSpec {
+                        id: ID_RESET_PIN,
+                        is_separator: false,
+                        label: "♻️ Reset Pairing PIN".into(),
+                        enabled: true,
+                        toggle_checked: None,
+                    });
+                }
             }
 
             items.extend([
@@ -292,7 +307,9 @@ mod linux {
         }
 
         fn activate(&self, _x: i32, _y: i32) {
-            let _ = self.action_tx.send(TrayAction::OpenWebUi);
+            if self.shared.lock().unwrap().web_enabled {
+                let _ = self.action_tx.send(TrayAction::OpenWebUi);
+            }
         }
 
         fn secondary_activate(&self, _x: i32, _y: i32) {}
@@ -415,6 +432,7 @@ mod linux {
         fn event(&self, id: i32, event_id: String, _data: OwnedValue, _timestamp: u32) {
             if event_id == "clicked" {
                 let action = match id {
+                    ID_TOGGLE_WEB => Some(TrayAction::ToggleWeb),
                     ID_OPEN_WEB => Some(TrayAction::OpenWebUi),
                     ID_PAIR_PIN => Some(TrayAction::CopyPin),
                     ID_RESET_PIN => Some(TrayAction::ResetPin),
@@ -556,7 +574,12 @@ mod linux {
         format!("{scheme}://{host}:{port}")
     }
 
-    pub async fn run_tray(state: AppState, port: u16) {
+    pub async fn run_tray(
+        state: AppState,
+        port: u16,
+        web_cmd_tx: mpsc::UnboundedSender<bool>,
+        web_state_rx: watch::Receiver<bool>,
+    ) {
         if let Ok(v) = std::env::var("ENABLE_TRAY_ICON")
             && matches!(v.to_lowercase().as_str(), "0" | "false" | "no")
         {
@@ -589,8 +612,10 @@ mod linux {
         } else {
             String::new()
         };
+        let initial_web_enabled = *web_state_rx.borrow();
         let shared = Arc::new(StdMutex::new(TrayShared::new(
             icons_dir,
+            initial_web_enabled,
             state.require_pin,
             initial_pin,
         )));
@@ -651,6 +676,10 @@ mod linux {
         tokio::spawn(async move {
             while let Some(action) = action_rx.recv().await {
                 match action {
+                    TrayAction::ToggleWeb => {
+                        let target = !act_shared.lock().unwrap().web_enabled;
+                        let _ = web_cmd_tx.send(target);
+                    }
                     TrayAction::OpenWebUi => {
                         open_url_or_path(&web_url(act_state.tls_enabled, port));
                     }
@@ -714,12 +743,14 @@ mod linux {
                 String::new()
             };
             let current_autostart = is_linux_autostart_enabled();
+            let current_web_enabled = *web_state_rx.borrow();
 
             let (icon_changed, new_rev) = {
                 let mut guard = shared.lock().unwrap();
                 let act_changed = guard.is_active != active;
                 let pin_changed = guard.pin != current_pin;
                 let auto_changed = guard.autostart_enabled != current_autostart;
+                let web_changed = guard.web_enabled != current_web_enabled;
                 if act_changed {
                     guard.is_active = active;
                     if active {
@@ -736,7 +767,10 @@ mod linux {
                 if auto_changed {
                     guard.autostart_enabled = current_autostart;
                 }
-                if act_changed || pin_changed || auto_changed {
+                if web_changed {
+                    guard.web_enabled = current_web_enabled;
+                }
+                if act_changed || pin_changed || auto_changed || web_changed {
                     guard.revision = guard.revision.wrapping_add(1).max(1);
                     guard.rebuild_menu();
                     (act_changed, Some(guard.revision))
@@ -788,4 +822,9 @@ mod linux {
 pub use linux::run_tray;
 
 #[cfg(not(target_os = "linux"))]
-pub async fn run_tray(_state: crate::state::AppState, _port: u16) {}
+pub async fn run_tray(
+    _state: crate::state::AppState,
+    _port: u16,
+    _web_cmd_tx: tokio::sync::mpsc::UnboundedSender<bool>,
+    _web_state_rx: tokio::sync::watch::Receiver<bool>,
+) {}
