@@ -1,4 +1,5 @@
 pub mod ai;
+pub mod auth;
 pub mod covers;
 pub mod crypto;
 pub mod db;
@@ -8,9 +9,11 @@ pub mod pdf;
 pub mod routes;
 pub mod scanner;
 pub mod state;
+pub mod tls;
 pub mod tray;
 
 use crate::ai::AiManager;
+use crate::auth::AuthManager;
 use crate::covers::CoverManager;
 use crate::db::Database;
 use crate::lookup::LookupManager;
@@ -27,6 +30,33 @@ pub fn create_app_state(
     covers_dir: PathBuf,
     tts_cache_dir: PathBuf,
     seed_default_library: bool,
+) -> Result<AppState, String> {
+    let auth = Arc::new(AuthManager::in_memory(
+        "123456",
+        "0123456789abcdef0123456789abcdef",
+    ));
+    create_app_state_with_security(
+        project_root,
+        db_path,
+        covers_dir,
+        tts_cache_dir,
+        seed_default_library,
+        auth,
+        false,
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn create_app_state_with_security(
+    project_root: PathBuf,
+    db_path: PathBuf,
+    covers_dir: PathBuf,
+    tts_cache_dir: PathBuf,
+    seed_default_library: bool,
+    auth: Arc<AuthManager>,
+    require_pin: bool,
+    tls_enabled: bool,
 ) -> Result<AppState, String> {
     let db = Arc::new(Database::open(db_path, seed_default_library)?);
     let scanner = Arc::new(LibraryScanner::new(db.clone()));
@@ -49,6 +79,9 @@ pub fn create_app_state(
         project_root,
         client_dist,
         tts_cache_dir,
+        auth,
+        require_pin,
+        tls_enabled,
         last_activity: Arc::new(AtomicU64::new(0)),
         tray_notify: Arc::new(Notify::new()),
     })

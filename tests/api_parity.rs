@@ -520,3 +520,120 @@ async fn test_ai_conversations_and_settings() {
     assert_eq!(set["has_api_key"], true);
     assert_eq!(set["api_key_masked"], "...1234");
 }
+
+#[tokio::test]
+async fn pin_auth_protects_api_and_legacy() {
+    let tmp = TempDir::new().unwrap();
+    let cache_dir = tmp.path().join(".cache");
+    fs::create_dir_all(&cache_dir).unwrap();
+    let auth = std::sync::Arc::new(uzilibrary::auth::AuthManager::in_memory(
+        "654321",
+        "deadbeef0123456789abcdef01234567",
+    ));
+    let state = uzilibrary::create_app_state_with_security(
+        tmp.path().to_path_buf(),
+        cache_dir.join("library.db"),
+        cache_dir.join("covers"),
+        tmp.path().join("tts"),
+        false,
+        auth,
+        true,
+        true,
+    )
+    .unwrap();
+    let router = build_router(state);
+
+    // Public auth info works without token
+    let resp = router
+        .clone()
+        .oneshot(Request::builder().uri("/api/auth/info").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    // Protected API rejects unauthenticated requests
+    let resp = router
+        .clone()
+        .oneshot(Request::builder().uri("/api/books").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+
+    // Legacy page prompts for PIN when unauthenticated
+    let resp = router
+        .clone()
+        .oneshot(Request::builder().uri("/legacy").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = resp.into_body().collect().await.unwrap().to_bytes();
+    assert!(String::from_utf8_lossy(&body).contains("/legacy/pair"));
+
+    // Wrong PIN returns 401
+    let resp = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/auth/pair")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(json!({"pin": "000000"}).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+
+    // Correct PIN returns token & Set-Cookie
+    let resp = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/auth/pair")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(json!({"pin": "654321"}).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let set_cookie = resp
+        .headers()
+        .get(header::SET_COOKIE)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
+    assert!(set_cookie.contains("uzilibrary_session="));
+    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    let paired: Value = serde_json::from_slice(&bytes).unwrap();
+    let token = paired["token"].as_str().unwrap();
+
+    // Bearer token grants access
+    let resp = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/books")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    // Cookie grants access too
+    let resp = router
+        .oneshot(
+            Request::builder()
+                .uri("/api/books")
+                .header(header::COOKIE, format!("uzilibrary_session={token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+}

@@ -1,12 +1,130 @@
 use std::fs;
 use std::io::Read;
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
+use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+use rustls::{ClientConfig, DigitallySignedStruct, Error as TlsError, RootCertStore, SignatureScheme};
 use tiny_http::{Header, Method, Response, Server, StatusCode};
 use serde::{Deserialize, Serialize};
 
 use crate::config::{AppConfig, normalize_url};
+
+#[derive(Debug)]
+struct LanAwareCertVerifier {
+    fallback: Arc<dyn ServerCertVerifier>,
+}
+
+fn is_private_lan_server(server_name: &ServerName<'_>) -> bool {
+    match server_name {
+        ServerName::DnsName(dns) => {
+            let h = dns.as_ref().to_ascii_lowercase();
+            h == "localhost" || h.ends_with(".local")
+        }
+        ServerName::IpAddress(ip) => match IpAddr::from(*ip) {
+            IpAddr::V4(v4) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
+            IpAddr::V6(v6) => v6.is_loopback(),
+        },
+        _ => false,
+    }
+}
+
+impl ServerCertVerifier for LanAwareCertVerifier {
+    fn verify_server_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        intermediates: &[CertificateDer<'_>],
+        server_name: &ServerName<'_>,
+        ocsp_response: &[u8],
+        now: UnixTime,
+    ) -> Result<ServerCertVerified, TlsError> {
+        if is_private_lan_server(server_name) {
+            return Ok(ServerCertVerified::assertion());
+        }
+        self.fallback
+            .verify_server_cert(end_entity, intermediates, server_name, ocsp_response, now)
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, TlsError> {
+        self.fallback.verify_tls12_signature(message, cert, dss)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, TlsError> {
+        self.fallback.verify_tls13_signature(message, cert, dss)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.fallback.supported_verify_schemes()
+    }
+}
+
+#[allow(deprecated)]
+fn build_lan_tls_config() -> Arc<ClientConfig> {
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let mut roots = RootCertStore::empty();
+    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    let fallback = rustls::client::WebPkiServerVerifier::builder_with_provider(
+        Arc::new(roots),
+        provider.clone(),
+    )
+    .build()
+    .expect("valid webpki verifier");
+
+    let verifier = Arc::new(LanAwareCertVerifier { fallback });
+    let cfg = ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .expect("valid TLS versions")
+        .dangerous()
+        .with_custom_certificate_verifier(verifier)
+        .with_no_client_auth();
+    Arc::new(cfg)
+}
+
+fn strip_secure_from_cookie(cookie: &str) -> String {
+    cookie
+        .split(';')
+        .filter(|part| !part.trim().eq_ignore_ascii_case("secure"))
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+fn collect_upstream_headers(resp: &ureq::Response) -> Vec<Header> {
+    let mut headers = Vec::new();
+    if let Some(ct) = resp.header("content-type") {
+        if let Ok(h) = Header::from_bytes(&b"Content-Type"[..], ct.as_bytes()) {
+            headers.push(h);
+        }
+    }
+    if let Some(cd) = resp.header("content-disposition") {
+        if let Ok(h) = Header::from_bytes(&b"Content-Disposition"[..], cd.as_bytes()) {
+            headers.push(h);
+        }
+    }
+    for sc in resp.all("set-cookie") {
+        let local_cookie = strip_secure_from_cookie(sc);
+        if let Ok(h) = Header::from_bytes(&b"Set-Cookie"[..], local_cookie.as_bytes()) {
+            headers.push(h);
+        }
+    }
+    if let Ok(cors) = Header::from_bytes(&b"Access-Control-Allow-Origin"[..], &b"*"[..]) {
+        headers.push(cors);
+    }
+    headers
+}
 
 #[derive(Serialize, Deserialize)]
 struct SetServerPayload {
@@ -44,8 +162,9 @@ impl ProxyServer {
 
         std::thread::spawn(move || {
             let ureq_agent = ureq::AgentBuilder::new()
-                .timeout_connect(Duration::from_millis(1800))
-                .timeout_read(Duration::from_millis(6000))
+                .tls_config(build_lan_tls_config())
+                .timeout_connect(Duration::from_millis(2500))
+                .timeout_read(Duration::from_millis(8000))
                 .build();
 
             for request in server.incoming_requests() {
@@ -104,10 +223,10 @@ fn handle_internal_route(
         if let Ok(payload) = serde_json::from_str::<SetServerPayload>(&body_str) {
             let target_url = normalize_url(&payload.server_url);
 
-            // Testa conectividade com o novo servidor
+            // Testa conectividade com o novo servidor (Ok ou Status HTTP indicam servidor acessível)
             let test_target = format!("{}/", target_url);
-            match agent.get(&test_target).timeout(Duration::from_millis(2500)).call() {
-                Ok(_) => {
+            match agent.get(&test_target).timeout(Duration::from_millis(3000)).call() {
+                Ok(_) | Err(ureq::Error::Status(_, _)) => {
                     // Salva configuração
                     {
                         let mut cfg = config_lock.write().unwrap();
@@ -223,20 +342,23 @@ fn handle_get_request(
     let mut ureq_req = agent.get(&upstream_url);
     ureq_req = attach_headers(ureq_req, request.headers());
 
-    // Tenta obter do upstream
-    let upstream_result = ureq_req.call();
+    // Tenta obter do upstream (preserva respostas HTTP 4xx/5xx como 401 PIN)
+    let upstream_result = match ureq_req.call() {
+        Ok(resp) => Ok(resp),
+        Err(ureq::Error::Status(_, resp)) => Ok(resp),
+        Err(e) => Err(e),
+    };
 
     match upstream_result {
         Ok(resp) => {
             let status = resp.status();
-            let content_type = resp.header("content-type").unwrap_or("").to_string();
+            let headers = collect_upstream_headers(&resp);
 
             let mut reader = resp.into_reader();
             let mut bytes = Vec::new();
             let _ = reader.read_to_end(&mut bytes);
 
             if should_cache_response(url_str, status) {
-                // Salva no cache local em disco apenas assets estáticos e páginas
                 let file_path = if is_page_route(&rel_path) {
                     web_cache_dir.join("index.html")
                 } else {
@@ -250,13 +372,8 @@ fn handle_get_request(
             }
 
             let mut response = Response::from_data(bytes).with_status_code(StatusCode(status));
-            if !content_type.is_empty() {
-                if let Ok(h) = Header::from_bytes(&b"Content-Type"[..], content_type.as_bytes()) {
-                    response.add_header(h);
-                }
-            }
-            if let Ok(cors) = Header::from_bytes(&b"Access-Control-Allow-Origin"[..], &b"*"[..]) {
-                response.add_header(cors);
+            for h in headers {
+                response.add_header(h);
             }
             let _ = request.respond(response);
         }
@@ -353,22 +470,24 @@ fn handle_mutation_request(
 
     ureq_req = attach_headers(ureq_req, request.headers());
 
-    match ureq_req.send_bytes(&body) {
+    let res = match ureq_req.send_bytes(&body) {
+        Ok(resp) => Ok(resp),
+        Err(ureq::Error::Status(_, resp)) => Ok(resp),
+        Err(e) => Err(e),
+    };
+
+    match res {
         Ok(resp) => {
             let status = resp.status();
-            let content_type = resp.header("content-type").unwrap_or("").to_string();
+            let headers = collect_upstream_headers(&resp);
+
             let mut reader = resp.into_reader();
             let mut resp_bytes = Vec::new();
             let _ = reader.read_to_end(&mut resp_bytes);
 
             let mut response = Response::from_data(resp_bytes).with_status_code(StatusCode(status));
-            if !content_type.is_empty() {
-                if let Ok(h) = Header::from_bytes(&b"Content-Type"[..], content_type.as_bytes()) {
-                    response.add_header(h);
-                }
-            }
-            if let Ok(cors) = Header::from_bytes(&b"Access-Control-Allow-Origin"[..], &b"*"[..]) {
-                response.add_header(cors);
+            for h in headers {
+                response.add_header(h);
             }
             let _ = request.respond(response);
         }

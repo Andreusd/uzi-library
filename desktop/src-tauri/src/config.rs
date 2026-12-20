@@ -2,7 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
-pub const DEFAULT_SERVER_URL: &str = "http://andreusd-fedora.local:8000";
+pub const DEFAULT_SERVER_URL: &str = "https://andreusd-fedora.local:8000";
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct AppConfig {
@@ -42,7 +42,7 @@ impl AppConfig {
 pub fn normalize_url(raw: &str) -> String {
     let trimmed = raw.trim();
     let with_scheme = if !trimmed.starts_with("http://") && !trimmed.starts_with("https://") {
-        format!("http://{}", trimmed)
+        format!("https://{}", trimmed)
     } else {
         trimmed.to_string()
     };

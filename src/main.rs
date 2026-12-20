@@ -1,28 +1,69 @@
-use clap::Parser;
+use clap::{Parser, Subcommand};
+use hyper_util::rt::{TokioExecutor, TokioIo};
+use hyper_util::server::conn::auto::Builder as AutoServerBuilder;
+use hyper_util::service::TowerToHyperService;
+use serde_json::json;
 use socket2::{Domain, Protocol, Socket, Type};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf};
-use tracing::{info, warn};
-use uzilibrary::{create_app_state, routes, tray};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+use tokio_rustls::TlsAcceptor;
+use tracing::{debug, info, warn};
+use uzilibrary::auth::AuthManager;
+use uzilibrary::tls::{detect_lan_ip, load_or_generate_tls_config};
+use uzilibrary::{create_app_state_with_security, routes, tray};
 
 #[derive(Parser, Debug)]
-#[command(name = "uzilibrary", version, about = "Uzi Library high-performance Rust server")]
+#[command(
+    name = "uzilibrary",
+    version,
+    about = "Uzi Library high-performance Rust server (HTTPS + 6-digit PIN + D-Bus tray)"
+)]
 struct Cli {
     /// Host address to bind (default: dual-stack IPv4+IPv6 on ::)
-    #[arg(long, default_value = "0.0.0.0")]
+    #[arg(long, global = true, default_value = "0.0.0.0")]
     host: String,
 
     /// Port to listen on
-    #[arg(long, short, default_value_t = 8000)]
+    #[arg(long, short, global = true, default_value_t = 8000)]
     port: u16,
 
     /// Disable native system tray indicator
-    #[arg(long, default_value_t = false)]
+    #[arg(long, global = true, default_value_t = false)]
     no_tray: bool,
 
+    /// Disable HTTPS (TLS 1.3/1.2) and serve plain HTTP
+    #[arg(long, global = true, default_value_t = false)]
+    no_tls: bool,
+
+    /// Disable 6-digit PIN authentication
+    #[arg(long, global = true, default_value_t = false)]
+    no_pin: bool,
+
     /// Optional custom path to library.db
-    #[arg(long)]
+    #[arg(long, global = true)]
     db: Option<PathBuf>,
+
+    /// Output structured JSON (for pin / reset-pin commands)
+    #[arg(long, global = true, default_value_t = false)]
+    json: bool,
+
+    #[command(subcommand)]
+    command: Option<Commands>,
+}
+
+#[derive(Subcommand, Debug)]
+enum Commands {
+    /// Run the UziLibrary HTTPS web server and system tray (default)
+    Serve,
+    /// Show the Web UI HTTPS URL and 6-digit pairing PIN
+    Pin,
+    /// Rotate the 6-digit pairing PIN and revoke all paired browser sessions
+    #[command(name = "reset-pin")]
+    ResetPin,
 }
 
 fn load_dotenv(env_file: &Path) {
@@ -47,7 +88,18 @@ fn load_dotenv(env_file: &Path) {
     }
 }
 
+fn env_flag_true(name: &str) -> bool {
+    std::env::var(name)
+        .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+        .unwrap_or(false)
+}
+
 fn detect_project_root() -> PathBuf {
+    if let Ok(env_root) = std::env::var("UZILIBRARY_PROJECT_ROOT")
+        && !env_root.trim().is_empty()
+    {
+        return PathBuf::from(env_root);
+    }
     if let Ok(cwd) = std::env::current_dir()
         && (cwd.join("client").is_dir() || cwd.join("icons").is_dir() || cwd.join(".cache").is_dir())
     {
@@ -64,7 +116,6 @@ fn detect_project_root() -> PathBuf {
 }
 
 fn bind_listener(host: &str, port: u16) -> Result<tokio::net::TcpListener, std::io::Error> {
-    // When host is 0.0.0.0 or ::, try dual-stack IPv6 (IPV6_V6ONLY = false) so both IPv4 & IPv6 work
     if host == "0.0.0.0" || host == "::" {
         let addr_v6 = SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), port);
         if let Ok(socket) = Socket::new(Domain::IPV6, Type::STREAM, Some(Protocol::TCP)) {
@@ -76,7 +127,6 @@ fn bind_listener(host: &str, port: u16) -> Result<tokio::net::TcpListener, std::
                 return tokio::net::TcpListener::from_std(std_listener);
             }
         }
-        // Fallback to IPv4-only
         let addr_v4 = SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), port);
         let socket = Socket::new(Domain::IPV4, Type::STREAM, Some(Protocol::TCP))?;
         socket.set_reuse_address(true)?;
@@ -87,9 +137,7 @@ fn bind_listener(host: &str, port: u16) -> Result<tokio::net::TcpListener, std::
         return tokio::net::TcpListener::from_std(std_listener);
     }
 
-    let ip: IpAddr = host
-        .parse()
-        .unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
+    let ip: IpAddr = host.parse().unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
     let addr = SocketAddr::new(ip, port);
     let domain = if ip.is_ipv6() {
         Domain::IPV6
@@ -105,10 +153,114 @@ fn bind_listener(host: &str, port: u16) -> Result<tokio::net::TcpListener, std::
     tokio::net::TcpListener::from_std(std_listener)
 }
 
+async fn redirect_http_to_https(mut stream: TcpStream, port: u16) {
+    let mut buf = [0u8; 2048];
+    let n = match tokio::time::timeout(Duration::from_secs(5), stream.read(&mut buf)).await {
+        Ok(Ok(n)) => n,
+        _ => 0,
+    };
+    let req = String::from_utf8_lossy(&buf[..n]);
+    let mut lines = req.lines();
+    let target = lines
+        .next()
+        .and_then(|l| l.split_whitespace().nth(1))
+        .filter(|p| p.starts_with('/'))
+        .unwrap_or("/");
+    let host = lines
+        .find_map(|l| {
+            let (k, v) = l.split_once(':')?;
+            if k.eq_ignore_ascii_case("host") {
+                Some(v.trim().to_string())
+            } else {
+                None
+            }
+        })
+        .unwrap_or_else(|| {
+            let ip = detect_lan_ip().unwrap_or_else(|| "127.0.0.1".to_string());
+            format!("{ip}:{port}")
+        });
+    let location = format!("https://{host}{target}");
+    let body = format!("Redirecting to {location}\n");
+    let resp = format!(
+        "HTTP/1.1 302 Found\r\n\
+         Location: {location}\r\n\
+         Content-Type: text/plain\r\n\
+         Content-Length: {}\r\n\
+         Connection: close\r\n\r\n\
+         {body}",
+        body.len()
+    );
+    let _ = stream.write_all(resp.as_bytes()).await;
+    let _ = stream.flush().await;
+    let _ = stream.shutdown().await;
+}
+
+fn run_pin_cmd(rotate: bool, tls_enabled: bool, require_pin: bool, port: u16, as_json: bool) {
+    let auth = match AuthManager::load_or_create() {
+        Ok(a) => a,
+        Err(e) => {
+            eprintln!("Error loading auth credentials: {e}");
+            std::process::exit(1);
+        }
+    };
+
+    let pin = if rotate {
+        match auth.rotate() {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("Error rotating PIN: {e}");
+                std::process::exit(1);
+            }
+        }
+    } else {
+        auth.pin()
+    };
+
+    let scheme = if tls_enabled { "https" } else { "http" };
+    let ip = detect_lan_ip().unwrap_or_else(|| "127.0.0.1".to_string());
+    let url = format!("{scheme}://{ip}:{port}");
+
+    if as_json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&json!({
+                "url": url,
+                "pin": pin,
+                "rotated": rotate,
+                "require_pin": require_pin,
+                "tls": tls_enabled,
+            }))
+            .unwrap()
+        );
+    } else {
+        if rotate {
+            println!("Pairing PIN rotated (previous browser sessions revoked).");
+        }
+        println!("Web UI URL:  {url}");
+        println!("Pairing PIN: {pin}");
+    }
+}
+
 #[tokio::main]
 async fn main() {
     let project_root = detect_project_root();
     load_dotenv(&project_root.join(".env"));
+
+    let cli = Cli::parse();
+    let tls_enabled = !cli.no_tls && !env_flag_true("UZILIBRARY_NO_TLS");
+    let require_pin = !cli.no_pin && !env_flag_true("UZILIBRARY_NO_PIN");
+
+    match cli.command {
+        Some(Commands::Pin) => {
+            run_pin_cmd(false, tls_enabled, require_pin, cli.port, cli.json);
+            return;
+        }
+        Some(Commands::ResetPin) => {
+            run_pin_cmd(true, tls_enabled, require_pin, cli.port, cli.json);
+            return;
+        }
+        None | Some(Commands::Serve) => {}
+    }
 
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -118,15 +270,41 @@ async fn main() {
         .with_target(false)
         .init();
 
-    let cli = Cli::parse();
+    let auth = match AuthManager::load_or_create() {
+        Ok(a) => Arc::new(a),
+        Err(e) => {
+            eprintln!("Fatal auth initialization error: {e}");
+            std::process::exit(1);
+        }
+    };
+
+    let tls_acceptor = if tls_enabled {
+        match load_or_generate_tls_config() {
+            Ok(cfg) => Some(TlsAcceptor::from(cfg)),
+            Err(e) => {
+                eprintln!("Fatal TLS initialization error: {e}");
+                std::process::exit(1);
+            }
+        }
+    } else {
+        None
+    };
 
     let cache_dir = project_root.join(".cache");
     let db_path = cli.db.unwrap_or_else(|| cache_dir.join("library.db"));
     let covers_dir = cache_dir.join("covers");
     let tts_cache_dir = project_root.join("data").join("tts_cache");
 
-    let state = match create_app_state(project_root.clone(), db_path, covers_dir, tts_cache_dir, true)
-    {
+    let state = match create_app_state_with_security(
+        project_root.clone(),
+        db_path,
+        covers_dir,
+        tts_cache_dir,
+        true,
+        auth,
+        require_pin,
+        tls_enabled,
+    ) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("Fatal startup error: {e}");
@@ -134,7 +312,6 @@ async fn main() {
         }
     };
 
-    // Startup discovery & cover pre-caching across all configured libraries
     let libs = state.scanner.get_libraries();
     let mut all_books = Vec::new();
     for lib in &libs {
@@ -148,7 +325,6 @@ async fn main() {
     );
     state.cover_mgr.pre_cache_all(all_books);
 
-    // Start native system tray in background unless disabled
     if !cli.no_tray {
         let tray_state = state.clone();
         let tray_port = cli.port;
@@ -166,17 +342,83 @@ async fn main() {
         }
     };
 
-    let bound = listener
-        .local_addr()
-        .map(|a| a.to_string())
-        .unwrap_or_else(|_| format!("{}:{}", cli.host, cli.port));
-    info!("UziLibrary Rust server listening on http://{bound}");
+    let scheme = if tls_enabled { "https" } else { "http" };
+    let lan_ip = detect_lan_ip().unwrap_or_else(|| "127.0.0.1".to_string());
+    info!(
+        "UziLibrary Rust server listening on {scheme}://{lan_ip}:{} (TLS={tls_enabled}, PIN={require_pin})",
+        cli.port
+    );
 
-    if let Err(e) = axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
-        .await
-    {
-        warn!("Server exited with error: {e}");
+    let shutdown = shutdown_signal();
+    tokio::pin!(shutdown);
+
+    loop {
+        let accepted = tokio::select! {
+            _ = &mut shutdown => break,
+            res = listener.accept() => res,
+        };
+
+        let (stream, peer) = match accepted {
+            Ok(pair) => pair,
+            Err(e) => {
+                warn!("Accept error: {e}");
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                continue;
+            }
+        };
+
+        let _ = stream.set_nodelay(true);
+        let router_c = app.clone();
+        let acceptor_c = tls_acceptor.clone();
+        let port = cli.port;
+
+        tokio::spawn(async move {
+            let service = TowerToHyperService::new(router_c);
+            let builder = AutoServerBuilder::new(TokioExecutor::new());
+
+            let Some(acceptor) = acceptor_c else {
+                if let Err(e) = builder
+                    .serve_connection_with_upgrades(TokioIo::new(stream), service)
+                    .await
+                {
+                    debug!("HTTP connection error from {peer}: {e}");
+                }
+                return;
+            };
+
+            // Peek first byte: TLS ClientHello always starts with 0x16.
+            // Plain HTTP hits on the same port receive a clean 302 redirect to https://.
+            let mut first = [0u8; 1];
+            match tokio::time::timeout(Duration::from_secs(5), stream.peek(&mut first)).await {
+                Ok(Ok(1)) if first[0] != 0x16 => {
+                    redirect_http_to_https(stream, port).await;
+                    return;
+                }
+                Ok(Ok(1)) => {}
+                _ => return,
+            }
+
+            let tls_stream =
+                match tokio::time::timeout(Duration::from_secs(10), acceptor.accept(stream)).await
+                {
+                    Ok(Ok(s)) => s,
+                    Ok(Err(err)) => {
+                        debug!("TLS handshake error from {peer}: {err}");
+                        return;
+                    }
+                    Err(_) => {
+                        debug!("TLS handshake timed out from {peer}");
+                        return;
+                    }
+                };
+
+            if let Err(e) = builder
+                .serve_connection_with_upgrades(TokioIo::new(tls_stream), service)
+                .await
+            {
+                debug!("HTTPS connection error from {peer}: {e}");
+            }
+        });
     }
 }
 

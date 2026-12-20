@@ -4,6 +4,7 @@
 #[cfg(target_os = "linux")]
 mod linux {
     use crate::state::AppState;
+    use crate::tls::detect_lan_ip;
     use futures_util::StreamExt;
     use std::collections::HashMap;
     use std::process::{Command, Stdio};
@@ -23,15 +24,18 @@ mod linux {
     const ID_STATUS: i32 = 2;
     const ID_SEP_TOP: i32 = 3;
     const ID_OPEN_WEB: i32 = 4;
-    const ID_OPEN_FOLDER: i32 = 5;
-    const ID_SEP_MID: i32 = 6;
-    const ID_VIEW_LOGS: i32 = 7;
-    const ID_RESTART: i32 = 8;
-    const ID_STOP: i32 = 9;
+    const ID_PAIR_PIN: i32 = 5;
+    const ID_RESET_PIN: i32 = 6;
+    const ID_OPEN_FOLDER: i32 = 7;
+    const ID_SEP_MID: i32 = 8;
+    const ID_VIEW_LOGS: i32 = 9;
+    const ID_RESTART: i32 = 10;
+    const ID_STOP: i32 = 11;
 
     #[derive(Clone)]
     enum TrayAction {
         OpenWebUi,
+        ResetPin,
         OpenFolder,
         ViewLogs,
         RestartService,
@@ -52,17 +56,21 @@ mod linux {
         icons_dir: String,
         revision: u32,
         is_active: bool,
+        pin: String,
+        require_pin: bool,
         menu_items: Vec<MenuItemSpec>,
     }
 
     impl TrayShared {
-        fn new(icons_dir: String) -> Self {
+        fn new(icons_dir: String, require_pin: bool, pin: String) -> Self {
             let mut s = Self {
                 icon_name: "uzilibrary".to_string(),
                 title: "UziLibrary: Idle".to_string(),
                 icons_dir,
                 revision: 1,
                 is_active: false,
+                pin,
+                require_pin,
                 menu_items: Vec::new(),
             };
             s.rebuild_menu();
@@ -75,7 +83,7 @@ mod linux {
             } else {
                 "    🟢 Status: Online (Idle)"
             };
-            self.menu_items = vec![
+            let mut items = vec![
                 MenuItemSpec {
                     id: ID_HEADER,
                     is_separator: false,
@@ -97,9 +105,27 @@ mod linux {
                 MenuItemSpec {
                     id: ID_OPEN_WEB,
                     is_separator: false,
-                    label: "🌐 Open Web UI (Browser)".into(),
+                    label: "🌐 Open UziLibrary Web".into(),
                     enabled: true,
                 },
+            ];
+
+            if self.require_pin && !self.pin.is_empty() {
+                items.push(MenuItemSpec {
+                    id: ID_PAIR_PIN,
+                    is_separator: false,
+                    label: format!("    🔑 Pairing PIN: {}", self.pin),
+                    enabled: false,
+                });
+                items.push(MenuItemSpec {
+                    id: ID_RESET_PIN,
+                    is_separator: false,
+                    label: "♻️ Reset Pairing PIN".into(),
+                    enabled: true,
+                });
+            }
+
+            items.extend([
                 MenuItemSpec {
                     id: ID_OPEN_FOLDER,
                     is_separator: false,
@@ -130,7 +156,9 @@ mod linux {
                     label: "⏹️ Stop Service".into(),
                     enabled: true,
                 },
-            ];
+            ]);
+
+            self.menu_items = items;
         }
     }
 
@@ -335,6 +363,7 @@ mod linux {
             if event_id == "clicked" {
                 let action = match id {
                     ID_OPEN_WEB => Some(TrayAction::OpenWebUi),
+                    ID_RESET_PIN => Some(TrayAction::ResetPin),
                     ID_OPEN_FOLDER => Some(TrayAction::OpenFolder),
                     ID_VIEW_LOGS => Some(TrayAction::ViewLogs),
                     ID_RESTART => Some(TrayAction::RestartService),
@@ -394,6 +423,14 @@ mod linux {
             .spawn();
     }
 
+    fn notify_desktop(title: &str, body: &str) {
+        let _ = Command::new("notify-send")
+            .args(["-a", "UziLibrary", title, body])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+    }
+
     fn open_terminal_logs() {
         let args = ["journalctl", "--user", "-u", "uzilibrary.service", "-f"];
         for term in ["ptyxis", "gnome-terminal", "konsole", "xterm", "alacritty", "kitty"] {
@@ -413,6 +450,12 @@ mod linux {
             }
         }
         let _ = Command::new("journalctl").args(args).spawn();
+    }
+
+    fn web_url(tls_enabled: bool, port: u16) -> String {
+        let scheme = if tls_enabled { "https" } else { "http" };
+        let host = detect_lan_ip().unwrap_or_else(|| "127.0.0.1".to_string());
+        format!("{scheme}://{host}:{port}")
     }
 
     pub async fn run_tray(state: AppState, port: u16) {
@@ -443,7 +486,16 @@ mod linux {
             .join("icons")
             .to_string_lossy()
             .into_owned();
-        let shared = Arc::new(StdMutex::new(TrayShared::new(icons_dir)));
+        let initial_pin = if state.require_pin {
+            state.auth.pin()
+        } else {
+            String::new()
+        };
+        let shared = Arc::new(StdMutex::new(TrayShared::new(
+            icons_dir,
+            state.require_pin,
+            initial_pin,
+        )));
         let (action_tx, mut action_rx) = mpsc::unbounded_channel::<TrayAction>();
 
         let menu = DBusMenu {
@@ -501,14 +553,27 @@ mod linux {
             while let Some(action) = action_rx.recv().await {
                 match action {
                     TrayAction::OpenWebUi => {
-                        open_url_or_path(&format!("http://localhost:{port}"));
+                        open_url_or_path(&web_url(act_state.tls_enabled, port));
                     }
+                    TrayAction::ResetPin => match act_state.auth.rotate() {
+                        Ok(new_pin) => {
+                            info!("Rotated UziLibrary pairing PIN via tray.");
+                            notify_desktop(
+                                "UziLibrary: Novo PIN",
+                                &format!(
+                                    "🔑 Novo PIN de pareamento: {new_pin}\nTodas as sessões anteriores foram encerradas."
+                                ),
+                            );
+                            act_state.tray_notify.notify_one();
+                        }
+                        Err(e) => warn!("Failed rotating PIN: {e}"),
+                    },
                     TrayAction::OpenFolder => {
                         let path = act_state.scanner.get_library_path();
                         if !path.is_empty() && std::path::Path::new(&path).exists() {
                             open_url_or_path(&path);
                         } else {
-                            open_url_or_path(&format!("http://localhost:{port}"));
+                            open_url_or_path(&web_url(act_state.tls_enabled, port));
                         }
                     }
                     TrayAction::ViewLogs => open_terminal_logs(),
@@ -529,9 +594,17 @@ mod linux {
         // Event-driven active/idle loop: 0% CPU when idle!
         loop {
             let active = state.is_active(ACTIVITY_TIMEOUT_SECS);
-            let changed = {
+            let current_pin = if state.require_pin {
+                state.auth.pin()
+            } else {
+                String::new()
+            };
+
+            let (icon_changed, new_rev) = {
                 let mut guard = shared.lock().unwrap();
-                if guard.is_active != active {
+                let act_changed = guard.is_active != active;
+                let pin_changed = guard.pin != current_pin;
+                if act_changed {
                     guard.is_active = active;
                     if active {
                         guard.icon_name = "uzilibrary-active".to_string();
@@ -540,35 +613,40 @@ mod linux {
                         guard.icon_name = "uzilibrary".to_string();
                         guard.title = "UziLibrary: Idle".to_string();
                     }
+                }
+                if pin_changed {
+                    guard.pin = current_pin;
+                }
+                if act_changed || pin_changed {
                     guard.revision = guard.revision.wrapping_add(1).max(1);
                     guard.rebuild_menu();
-                    Some(guard.revision)
+                    (act_changed, Some(guard.revision))
                 } else {
-                    None
+                    (false, None)
                 }
             };
 
-            if let Some(new_rev) = changed {
-                if let Ok(iface_ref) = conn
+            if icon_changed
+                && let Ok(iface_ref) = conn
                     .object_server()
                     .interface::<_, StatusNotifierItem>("/StatusNotifierItem")
                     .await
-                {
-                    let emitter = iface_ref.signal_emitter();
-                    let _ = StatusNotifierItem::new_icon(emitter).await;
-                    let _ = StatusNotifierItem::new_title(emitter).await;
-                }
-                if let Ok(menu_ref) = conn
+            {
+                let emitter = iface_ref.signal_emitter();
+                let _ = StatusNotifierItem::new_icon(emitter).await;
+                let _ = StatusNotifierItem::new_title(emitter).await;
+            }
+
+            if let Some(rev) = new_rev
+                && let Ok(menu_ref) = conn
                     .object_server()
                     .interface::<_, DBusMenu>("/MenuBar")
                     .await
-                {
-                    let _ = DBusMenu::layout_updated(menu_ref.signal_emitter(), new_rev, 0).await;
-                }
+            {
+                let _ = DBusMenu::layout_updated(menu_ref.signal_emitter(), rev, 0).await;
             }
 
             if active {
-                // Sleep precisely until ACTIVITY_TIMEOUT_SECS after last_activity (min 2s)
                 let last = state.last_activity.load(Ordering::Relaxed);
                 let now = SystemTime::now()
                     .duration_since(UNIX_EPOCH)
@@ -581,7 +659,6 @@ mod linux {
                     _ = state.tray_notify.notified() => {}
                 }
             } else {
-                // Completely idle: park until an HTTP request arrives
                 state.tray_notify.notified().await;
             }
         }

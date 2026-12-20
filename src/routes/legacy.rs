@@ -17,6 +17,7 @@ pub struct LegacyQuery {
     pub sort: Option<String>,
     pub library_id: Option<String>,
     pub user: Option<String>,
+    pub pin_err: Option<String>,
 }
 
 pub fn router() -> Router<AppState> {
@@ -39,6 +40,13 @@ async fn get_legacy_view(
     headers: HeaderMap,
     Query(q): Query<LegacyQuery>,
 ) -> Response {
+    if !crate::routes::auth::is_request_authenticated(&state, &headers) {
+        return Html(crate::routes::auth::render_legacy_pin_page(
+            q.pin_err.as_deref(),
+        ))
+        .into_response();
+    }
+
     let cookies = parse_cookies(&headers);
     let libraries = state.scanner.get_libraries();
 

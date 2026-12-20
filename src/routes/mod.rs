@@ -1,5 +1,6 @@
 pub mod activity;
 pub mod ai;
+pub mod auth;
 pub mod books;
 pub mod legacy;
 pub mod libraries;
@@ -129,6 +130,7 @@ async fn serve_spa(
 
 pub fn build_router(state: AppState) -> Router {
     let mut app = Router::new()
+        .merge(auth::router())
         .merge(users::router())
         .merge(libraries::router())
         .merge(books::router())
@@ -141,6 +143,10 @@ pub fn build_router(state: AppState) -> Router {
         .route("/{*full_path}", get(serve_spa));
 
     app = app
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            auth::require_auth_middleware,
+        ))
         .layer(DefaultBodyLimit::max(512 * 1024 * 1024))
         .layer(CorsLayer::very_permissive())
         .layer(middleware::from_fn_with_state(

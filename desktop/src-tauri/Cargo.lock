@@ -8,6 +8,7 @@ version = "0.1.0"
 dependencies = [
  "log",
  "mime_guess",
+ "rustls",
  "serde",
  "serde_json",
  "tauri",
@@ -15,6 +16,7 @@ dependencies = [
  "tauri-plugin-log",
  "tiny_http",
  "ureq",
+ "webpki-roots 0.26.11",
 ]
 
 [[package]]

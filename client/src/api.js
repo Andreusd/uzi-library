@@ -5,6 +5,26 @@
 export * from './types';
 
 export const USER_STORAGE_KEY = 'uzi_library_user';
+export const AUTH_TOKEN_KEY = 'uzilibrary_auth_token';
+
+export function getAuthToken() {
+  try {
+    return (localStorage.getItem(AUTH_TOKEN_KEY) || '').trim();
+  } catch {
+    return '';
+  }
+}
+
+export function setAuthToken(token) {
+  try {
+    const clean = (token || '').trim();
+    if (clean) {
+      localStorage.setItem(AUTH_TOKEN_KEY, clean);
+    } else {
+      localStorage.removeItem(AUTH_TOKEN_KEY);
+    }
+  } catch {}
+}
 
 export function getCurrentUser() {
   try {
@@ -59,8 +79,18 @@ export async function apiFetch(input, init = {}) {
   if (user && !headers.has('X-User')) {
     headers.set('X-User', user);
   }
+  const token = getAuthToken();
+  if (token && !headers.has('Authorization')) {
+    headers.set('Authorization', `Bearer ${token}`);
+  }
   try {
-    const res = await fetch(input, { ...init, headers });
+    const res = await fetch(input, { credentials: 'same-origin', ...init, headers });
+    if (res.status === 401 && typeof window !== 'undefined') {
+      const urlStr = typeof input === 'string' ? input : (input?.url || '');
+      if (!urlStr.includes('/api/auth/')) {
+        window.dispatchEvent(new CustomEvent('uzilibrary_unauthorized'));
+      }
+    }
     if (res.status < 500) {
       notifyServerReachability(true);
     }
@@ -391,20 +421,30 @@ export function setupFetchInterceptor() {
         (typeof window !== 'undefined' && url.startsWith(`${window.location.origin}/api`));
 
       if (isApiRequest) {
+        const headers = new Headers(init.headers || (input instanceof Request ? input.headers : {}));
         const user = getCurrentUser();
-        if (user) {
-          const headers = new Headers(init.headers || (input instanceof Request ? input.headers : {}));
-          if (!headers.has('X-User')) {
-            headers.set('X-User', user);
-          }
-          init = { ...init, headers };
+        if (user && !headers.has('X-User')) {
+          headers.set('X-User', user);
         }
+        const token = getAuthToken();
+        if (token && !headers.has('Authorization')) {
+          headers.set('Authorization', `Bearer ${token}`);
+        }
+        init = { credentials: 'same-origin', ...init, headers };
       }
     } catch (err) {
       console.warn('Error inside fetch interceptor:', err);
     }
 
-    return originalFetch(input, init);
+    return originalFetch(input, init).then((res) => {
+      if (res && res.status === 401 && typeof window !== 'undefined') {
+        const reqUrl = typeof input === 'string' ? input : (input?.url || '');
+        if (reqUrl.includes('/api/') && !reqUrl.includes('/api/auth/')) {
+          window.dispatchEvent(new CustomEvent('uzilibrary_unauthorized'));
+        }
+      }
+      return res;
+    });
   };
 }
 

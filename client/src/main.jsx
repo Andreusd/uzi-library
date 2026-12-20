@@ -4,6 +4,7 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import './index.css';
 import App from './App.jsx';
+import PinGate from './components/PinGate.jsx';
 import GlobalErrorBoundary from './components/GlobalErrorBoundary.jsx';
 import { initGlobalErrorHandlers } from './services/errorLogger.js';
 import { I18nProvider } from './i18n';
@@ -26,7 +27,9 @@ createRoot(document.getElementById('root')).render(
     <GlobalErrorBoundary>
       <SettingsProvider>
         <I18nProvider>
-          <App />
+          <PinGate>
+            <App />
+          </PinGate>
         </I18nProvider>
       </SettingsProvider>
     </GlobalErrorBoundary>

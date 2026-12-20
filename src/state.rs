@@ -1,4 +1,5 @@
 use crate::ai::AiManager;
+use crate::auth::AuthManager;
 use crate::covers::CoverManager;
 use crate::db::Database;
 use crate::lookup::LookupManager;
@@ -25,6 +26,9 @@ pub struct AppState {
     pub project_root: PathBuf,
     pub client_dist: PathBuf,
     pub tts_cache_dir: PathBuf,
+    pub auth: Arc<AuthManager>,
+    pub require_pin: bool,
+    pub tls_enabled: bool,
     pub last_activity: Arc<AtomicU64>,
     pub tray_notify: Arc<Notify>,
 }

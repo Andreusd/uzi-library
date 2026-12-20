@@ -33,11 +33,17 @@ run.bat
 ### Terminal
 ```bash
 cargo build --release
-./target/release/uzilibrary --host 0.0.0.0 --port 8000
+./target/release/uzilibrary serve --host 0.0.0.0 --port 8000
 ```
 Open your browser at:
-- **Local (this PC)**: **[http://localhost:8000](http://localhost:8000)**
-- **LAN (other devices)**: **`http://<YOUR_LOCAL_IP>:8000`**
+- **Local (this PC)**: **[https://localhost:8000](https://localhost:8000)** *(plain `http://` automatically redirects to `https://`)*
+- **LAN (other devices)**: **`https://<YOUR_LOCAL_IP>:8000`**
+- **Security (6-digit PIN + TLS 1.3/1.2)**:
+  ```bash
+  uzilibrary pin          # Show Web UI HTTPS URL and 6-digit pairing PIN
+  uzilibrary reset-pin    # Rotate PIN and revoke all paired sessions
+  ```
+  *(Pass `--no-tls` or `--no-pin` to disable TLS or PIN auth for local debugging.)*
 
 ---
 
@@ -48,12 +54,14 @@ O **Uzi Library** inclui suporte a ícone na bandeja do sistema (system tray) co
 ### 🐧 Linux (systemd user service)
 Para configurar para bootar automaticamente junto com o sistema:
 ```bash
-./scripts/install-service.sh
+./scripts/install.sh
 ```
-* **Bandeja Nativa**: Integração com GNOME Shell, KDE Plasma e Wayland via StatusNotifierItem/AppIndicator.
-* **Ações na Bandeja**: Abrir no navegador, abrir pasta de livros, ver logs em tempo real (`journalctl`), reiniciar ou parar o serviço.
+* **Bandeja Nativa**: Integração com GNOME Shell, KDE Plasma e Wayland via StatusNotifierItem/AppIndicator (`zbus`).
+* **Ações na Bandeja**: Abrir Web UI (`https://`), exibir/rotacionar **Pairing PIN**, abrir pasta de livros, ver logs em tempo real (`journalctl`), reiniciar ou parar o serviço.
 * **Comandos úteis**:
   ```bash
+  uzilibrary pin
+  uzilibrary reset-pin
   systemctl --user status uzilibrary.service
   systemctl --user restart uzilibrary.service
   systemctl --user stop uzilibrary.service

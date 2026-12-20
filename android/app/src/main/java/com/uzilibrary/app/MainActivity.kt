@@ -6,6 +6,7 @@ import android.content.Context
 import android.graphics.Color
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.net.http.SslError
 import android.os.Build
 import android.os.Bundle
 import android.util.Log
@@ -13,10 +14,12 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.webkit.ConsoleMessage
+import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.ServiceWorkerClient
 import android.webkit.ServiceWorkerController
+import android.webkit.SslErrorHandler
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -43,7 +46,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var progressBar: ProgressBar
     private val PREFS_NAME = "uzi_library_prefs"
     private val KEY_SERVER_URL = "server_url"
-    private val DEFAULT_URL = "http://andreusd-fedora.local:8000"
+    private val DEFAULT_URL = "https://andreusd-fedora.local:8000"
 
     private var activeUrl: String? = null
     private var isPromptShowing = false
@@ -121,6 +124,13 @@ class MainActivity : AppCompatActivity() {
         } else {
             loadUrl(savedUrl)
         }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        try {
+            CookieManager.getInstance().flush()
+        } catch (_: Exception) {}
     }
 
     override fun onResume() {
@@ -321,6 +331,12 @@ class MainActivity : AppCompatActivity() {
         settings.mediaPlaybackRequiresUserGesture = false
         settings.cacheMode = WebSettings.LOAD_DEFAULT
 
+        try {
+            val cm = CookieManager.getInstance()
+            cm.setAcceptCookie(true)
+            cm.setAcceptThirdPartyCookies(webView, true)
+        } catch (_: Exception) {}
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             try {
                 val swController = ServiceWorkerController.getInstance()
@@ -433,6 +449,26 @@ class MainActivity : AppCompatActivity() {
         }
 
         webView.webViewClient = object : WebViewClient() {
+            override fun onReceivedSslError(
+                view: WebView?,
+                handler: SslErrorHandler?,
+                error: SslError?
+            ) {
+                val urlStr = error?.url ?: activeUrl ?: ""
+                val host = try {
+                    java.net.URI(urlStr).host?.lowercase() ?: ""
+                } catch (_: Exception) {
+                    ""
+                }
+                if (isPrivateLanHost(host)) {
+                    Log.d("UziLibrary", "Accepting local self-signed TLS cert for LAN host: $host")
+                    handler?.proceed()
+                } else {
+                    Log.w("UziLibrary", "Rejecting untrusted SSL cert for non-LAN host: $host")
+                    handler?.cancel()
+                }
+            }
+
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
                 lastNetworkError = null
@@ -534,7 +570,7 @@ class MainActivity : AppCompatActivity() {
             setText(prefill)
             setSelection(text.length)
             setSingleLine(true)
-            setHint("http://andreusd-fedora.local:8000")
+            setHint("https://andreusd-fedora.local:8000")
             setTextColor(Color.WHITE)
             setHintTextColor(Color.GRAY)
             setBackgroundColor(Color.parseColor("#1a1a1a"))
@@ -559,7 +595,7 @@ class MainActivity : AppCompatActivity() {
                 if (rawUrl.isNotEmpty()) {
                     var formatted = rawUrl
                     if (!formatted.startsWith("http://") && !formatted.startsWith("https://")) {
-                        formatted = "http://$formatted"
+                        formatted = "https://$formatted"
                     }
                     while (formatted.endsWith("/")) {
                         formatted = formatted.substring(0, formatted.length - 1)
@@ -581,6 +617,25 @@ class MainActivity : AppCompatActivity() {
         }
 
         builder.show()
+    }
+
+    private fun isPrivateLanHost(host: String): Boolean {
+        if (host.isBlank()) return false
+        if (host == "localhost" || host == "127.0.0.1" || host == "::1" || host.endsWith(".local")) {
+            return true
+        }
+        val parts = host.split(".")
+        if (parts.size == 4) {
+            val octets = parts.mapNotNull { it.toIntOrNull() }
+            if (octets.size == 4) {
+                val a = octets[0]
+                val b = octets[1]
+                if (a == 10) return true
+                if (a == 192 && b == 168) return true
+                if (a == 172 && b in 16..31) return true
+            }
+        }
+        return false
     }
 
     override fun onDestroy() {
