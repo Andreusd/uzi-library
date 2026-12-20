@@ -7,6 +7,7 @@ mod linux {
     use crate::tls::detect_lan_ip;
     use futures_util::StreamExt;
     use std::collections::HashMap;
+    use std::io::Write;
     use std::process::{Command, Stdio};
     use std::sync::atomic::Ordering;
     use std::sync::{Arc, Mutex as StdMutex};
@@ -23,21 +24,25 @@ mod linux {
     const ID_HEADER: i32 = 1;
     const ID_STATUS: i32 = 2;
     const ID_SEP_TOP: i32 = 3;
-    const ID_OPEN_WEB: i32 = 4;
-    const ID_PAIR_PIN: i32 = 5;
-    const ID_RESET_PIN: i32 = 6;
-    const ID_OPEN_FOLDER: i32 = 7;
-    const ID_SEP_MID: i32 = 8;
-    const ID_VIEW_LOGS: i32 = 9;
-    const ID_RESTART: i32 = 10;
-    const ID_STOP: i32 = 11;
+    const ID_OPEN_FOLDER: i32 = 4;
+    const ID_SEP_WEB: i32 = 5;
+    const ID_OPEN_WEB: i32 = 6;
+    const ID_PAIR_PIN: i32 = 7;
+    const ID_RESET_PIN: i32 = 8;
+    const ID_SEP_MID: i32 = 9;
+    const ID_VIEW_LOGS: i32 = 10;
+    const ID_AUTOSTART: i32 = 11;
+    const ID_RESTART: i32 = 12;
+    const ID_STOP: i32 = 13;
 
     #[derive(Clone)]
     enum TrayAction {
         OpenWebUi,
+        CopyPin,
         ResetPin,
         OpenFolder,
         ViewLogs,
+        ToggleAutostart,
         RestartService,
         StopService,
     }
@@ -48,6 +53,7 @@ mod linux {
         is_separator: bool,
         label: String,
         enabled: bool,
+        toggle_checked: Option<bool>,
     }
 
     struct TrayShared {
@@ -58,6 +64,7 @@ mod linux {
         is_active: bool,
         pin: String,
         require_pin: bool,
+        autostart_enabled: bool,
         menu_items: Vec<MenuItemSpec>,
     }
 
@@ -71,6 +78,7 @@ mod linux {
                 is_active: false,
                 pin,
                 require_pin,
+                autostart_enabled: is_linux_autostart_enabled(),
                 menu_items: Vec::new(),
             };
             s.rebuild_menu();
@@ -89,24 +97,42 @@ mod linux {
                     is_separator: false,
                     label: "📖 UziLibrary - Personal Library".into(),
                     enabled: false,
+                    toggle_checked: None,
                 },
                 MenuItemSpec {
                     id: ID_STATUS,
                     is_separator: false,
                     label: status_line.into(),
                     enabled: false,
+                    toggle_checked: None,
                 },
                 MenuItemSpec {
                     id: ID_SEP_TOP,
                     is_separator: true,
                     label: String::new(),
                     enabled: true,
+                    toggle_checked: None,
+                },
+                MenuItemSpec {
+                    id: ID_OPEN_FOLDER,
+                    is_separator: false,
+                    label: "📁 Open Books Folder".into(),
+                    enabled: true,
+                    toggle_checked: None,
+                },
+                MenuItemSpec {
+                    id: ID_SEP_WEB,
+                    is_separator: true,
+                    label: String::new(),
+                    enabled: true,
+                    toggle_checked: None,
                 },
                 MenuItemSpec {
                     id: ID_OPEN_WEB,
                     is_separator: false,
                     label: "🌐 Open UziLibrary Web".into(),
                     enabled: true,
+                    toggle_checked: None,
                 },
             ];
 
@@ -114,47 +140,54 @@ mod linux {
                 items.push(MenuItemSpec {
                     id: ID_PAIR_PIN,
                     is_separator: false,
-                    label: format!("    🔑 Pairing PIN: {}", self.pin),
-                    enabled: false,
+                    label: format!("🔑 Pairing PIN: {} (Copy)", self.pin),
+                    enabled: true,
+                    toggle_checked: None,
                 });
                 items.push(MenuItemSpec {
                     id: ID_RESET_PIN,
                     is_separator: false,
                     label: "♻️ Reset Pairing PIN".into(),
                     enabled: true,
+                    toggle_checked: None,
                 });
             }
 
             items.extend([
                 MenuItemSpec {
-                    id: ID_OPEN_FOLDER,
-                    is_separator: false,
-                    label: "📁 Open Books Folder".into(),
-                    enabled: true,
-                },
-                MenuItemSpec {
                     id: ID_SEP_MID,
                     is_separator: true,
                     label: String::new(),
                     enabled: true,
+                    toggle_checked: None,
                 },
                 MenuItemSpec {
                     id: ID_VIEW_LOGS,
                     is_separator: false,
                     label: "📋 View Live Logs (Terminal)".into(),
                     enabled: true,
+                    toggle_checked: None,
+                },
+                MenuItemSpec {
+                    id: ID_AUTOSTART,
+                    is_separator: false,
+                    label: "🚀 Start with Linux".into(),
+                    enabled: true,
+                    toggle_checked: Some(self.autostart_enabled),
                 },
                 MenuItemSpec {
                     id: ID_RESTART,
                     is_separator: false,
                     label: "🔄 Restart Service".into(),
                     enabled: true,
+                    toggle_checked: None,
                 },
                 MenuItemSpec {
                     id: ID_STOP,
                     is_separator: false,
                     label: "⏹️ Stop Service".into(),
                     enabled: true,
+                    toggle_checked: None,
                 },
             ]);
 
@@ -185,6 +218,16 @@ mod linux {
             );
             map.insert("enabled".to_string(), OwnedValue::from(spec.enabled));
             map.insert("visible".to_string(), OwnedValue::from(true));
+            if let Some(checked) = spec.toggle_checked {
+                map.insert(
+                    "toggle-type".to_string(),
+                    OwnedValue::from(zbus::zvariant::Str::from("checkmark")),
+                );
+                map.insert(
+                    "toggle-state".to_string(),
+                    OwnedValue::from(if checked { 1i32 } else { 0i32 }),
+                );
+            }
         }
         map
     }
@@ -355,7 +398,17 @@ mod linux {
             OwnedValue::from(zbus::zvariant::Str::from(""))
         }
 
-        fn about_to_show(&self, _id: i32) -> bool {
+        fn about_to_show(&self, id: i32) -> bool {
+            if id == 0 {
+                let live = is_linux_autostart_enabled();
+                let mut guard = self.shared.lock().unwrap();
+                if guard.autostart_enabled != live {
+                    guard.autostart_enabled = live;
+                    guard.revision = guard.revision.wrapping_add(1).max(1);
+                    guard.rebuild_menu();
+                    return true;
+                }
+            }
             false
         }
 
@@ -363,9 +416,11 @@ mod linux {
             if event_id == "clicked" {
                 let action = match id {
                     ID_OPEN_WEB => Some(TrayAction::OpenWebUi),
+                    ID_PAIR_PIN => Some(TrayAction::CopyPin),
                     ID_RESET_PIN => Some(TrayAction::ResetPin),
                     ID_OPEN_FOLDER => Some(TrayAction::OpenFolder),
                     ID_VIEW_LOGS => Some(TrayAction::ViewLogs),
+                    ID_AUTOSTART => Some(TrayAction::ToggleAutostart),
                     ID_RESTART => Some(TrayAction::RestartService),
                     ID_STOP => Some(TrayAction::StopService),
                     _ => None,
@@ -425,10 +480,53 @@ mod linux {
 
     fn notify_desktop(title: &str, body: &str) {
         let _ = Command::new("notify-send")
-            .args(["-a", "UziLibrary", title, body])
+            .args(["-a", "UziLibrary", "-i", "uzilibrary", title, body])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn();
+    }
+
+    fn is_linux_autostart_enabled() -> bool {
+        Command::new("systemctl")
+            .args(["--user", "is-enabled", "uzilibrary.service"])
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false)
+    }
+
+    fn set_linux_autostart(enable: bool) -> bool {
+        let action = if enable { "enable" } else { "disable" };
+        let _ = Command::new("systemctl")
+            .args(["--user", action, "uzilibrary.service"])
+            .status();
+        is_linux_autostart_enabled()
+    }
+
+    fn copy_to_clipboard(text: &str) -> bool {
+        let candidates: &[(&str, &[&str])] = &[
+            ("wl-copy", &[]),
+            ("xclip", &["-selection", "clipboard"]),
+            ("xsel", &["--clipboard", "--input"]),
+        ];
+        for (bin, args) in candidates {
+            if let Ok(mut child) = Command::new(bin)
+                .args(*args)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+            {
+                if let Some(mut stdin) = child.stdin.take() {
+                    if stdin.write_all(text.as_bytes()).is_ok() {
+                        drop(stdin);
+                        if child.wait().map(|s| s.success()).unwrap_or(false) {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        false
     }
 
     fn open_terminal_logs() {
@@ -549,11 +647,22 @@ mod linux {
 
         // Handle user menu clicks
         let act_state = state.clone();
+        let act_shared = shared.clone();
         tokio::spawn(async move {
             while let Some(action) = action_rx.recv().await {
                 match action {
                     TrayAction::OpenWebUi => {
                         open_url_or_path(&web_url(act_state.tls_enabled, port));
+                    }
+                    TrayAction::CopyPin => {
+                        let pin = act_shared.lock().unwrap().pin.clone();
+                        if !pin.is_empty() && copy_to_clipboard(&pin) {
+                            info!("Copied UziLibrary Pairing PIN to clipboard");
+                            notify_desktop(
+                                "UziLibrary Pairing PIN",
+                                &format!("PIN {pin} copied to clipboard"),
+                            );
+                        }
                     }
                     TrayAction::ResetPin => match act_state.auth.rotate() {
                         Ok(new_pin) => {
@@ -577,6 +686,11 @@ mod linux {
                         }
                     }
                     TrayAction::ViewLogs => open_terminal_logs(),
+                    TrayAction::ToggleAutostart => {
+                        let target = !act_shared.lock().unwrap().autostart_enabled;
+                        let _ = set_linux_autostart(target);
+                        act_state.tray_notify.notify_one();
+                    }
                     TrayAction::RestartService => {
                         let _ = Command::new("systemctl")
                             .args(["--user", "restart", "uzilibrary.service"])
@@ -599,11 +713,13 @@ mod linux {
             } else {
                 String::new()
             };
+            let current_autostart = is_linux_autostart_enabled();
 
             let (icon_changed, new_rev) = {
                 let mut guard = shared.lock().unwrap();
                 let act_changed = guard.is_active != active;
                 let pin_changed = guard.pin != current_pin;
+                let auto_changed = guard.autostart_enabled != current_autostart;
                 if act_changed {
                     guard.is_active = active;
                     if active {
@@ -617,7 +733,10 @@ mod linux {
                 if pin_changed {
                     guard.pin = current_pin;
                 }
-                if act_changed || pin_changed {
+                if auto_changed {
+                    guard.autostart_enabled = current_autostart;
+                }
+                if act_changed || pin_changed || auto_changed {
                     guard.revision = guard.revision.wrapping_add(1).max(1);
                     guard.rebuild_menu();
                     (act_changed, Some(guard.revision))
